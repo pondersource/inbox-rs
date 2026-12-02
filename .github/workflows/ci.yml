@@ -79,6 +79,21 @@ jobs:
       - name: Precache budget guard
         run: npm run check:precache --workspace=@inbox-rs/web
 
+      - name: Build and verify reproducible Atomic Drive bundle
+        run: |
+          npm run build:atomic
+          sha384sum dist/atomic/inbox-rs-0.2.0.js > /tmp/inbox-atomic.sha384
+          npm run build:atomic
+          sha384sum --check /tmp/inbox-atomic.sha384
+
+      - name: Upload Atomic Drive bundle
+        uses: actions/upload-artifact@v4
+        with:
+          name: atomic-drive-bundle
+          path: dist/atomic/inbox-rs-0.2.0.js
+          retention-days: 7
+          if-no-files-found: error
+
       # Stash the built web app so the e2e job doesn't pay for a second
       # cold build — Vite + plugin packaging is the slow step here.
       - name: Upload web dist
