@@ -54,7 +54,12 @@ jobs:
       - name: Build web app
         run: npm run build
 
-      - run: cp -R atomic packages/web/dist/
+      - name: Build Atomic Drive app
+        run: npm run build:atomic
+
+      - run: |
+          cp -R atomic packages/web/dist/
+          cp dist/atomic/inbox-rs-0.2.0.js packages/web/dist/atomic/
 
       - name: Add custom domain CNAME
         # Required for GitHub Pages to serve the custom domain when the site

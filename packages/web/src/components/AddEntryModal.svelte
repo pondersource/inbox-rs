@@ -27,6 +27,7 @@
     collectionId = undefined,
     prefillTitle = '',
     prefillFile = undefined,
+    prefillBookmark = undefined,
     onclose,
     ondelete,
   }: {
@@ -35,6 +36,7 @@
     collectionId?: string;
     prefillTitle?: string;
     prefillFile?: File;
+    prefillBookmark?: { url: string; title?: string; description?: string };
     onclose: () => void;
     ondelete?: (item: InboxItem) => void;
   } = $props();
@@ -291,6 +293,7 @@
       {#if type === 'bookmark'}
         <BookmarkForm
           {editItem}
+          prefill={prefillBookmark}
           bind:canSubmit={formCanSubmit}
           bind:buildItem={formBuildItem}
         />

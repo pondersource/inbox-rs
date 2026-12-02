@@ -42,7 +42,7 @@
         state = { kind: 'exporting', progress };
       });
       const date = new Date().toISOString().slice(0, 10);
-      triggerDownload(blob, `inbox-rs-export-${date}.zip`);
+      await triggerDownload(blob, `inbox-rs-export-${date}.zip`);
       state = { kind: 'done', message: 'Export complete! Your download should start automatically.' };
     } catch (e) {
       state = { kind: 'error', message: `Export failed: ${e instanceof Error ? e.message : String(e)}` };

@@ -19,6 +19,7 @@
   import { showToast } from './lib/toast';
   import { parseHash, formatRoute, pageUsesFilters, type Page, type Route } from './lib/route';
   import { layout } from './lib/layout';
+  import { atomicHost } from './lib/atomic-host';
 
   type LazyComponent = Component<Record<string, unknown>>;
   // Svelte 5 components are functions, not classes — InstanceType<> doesn't
@@ -46,6 +47,7 @@
   let captureSheetOpen = $state(false);
   let notePrefillTitle = $state('');
   let prefillFile = $state<File | undefined>(undefined);
+  let prefillBookmark = $state<{ url: string; title?: string; description?: string }>();
   let isTouch = $state(
     typeof window !== 'undefined' && window.matchMedia('(max-width: 600px)').matches,
   );
@@ -63,7 +65,7 @@
     return () => mq.removeEventListener('change', onChange);
   });
 
-  let route = $state<Route>(parseHash(window.location.hash));
+  let route = $state<Route>(parseHash(atomicHost() ? '' : window.location.hash));
 
   // A failed lazy load must never leave a modal "open" with no UI — the
   // onerror callbacks undo the state that summoned it (see lib/lazy-load.ts).
@@ -129,14 +131,35 @@
     const config = $appConfig;
     if (config.activeGroupFilters === undefined) return; // default-all → no param
     const expected = formatRoute({ page: route.page, groupFilters: config.activeGroupFilters });
-    if (window.location.hash !== expected) {
-      window.history.replaceState(null, '', expected);
+    const embedded = atomicHost();
+    if ((embedded ? formatRoute(route) : window.location.hash) !== expected) {
+      if (!embedded) window.history.replaceState(null, '', expected);
       route = { page: route.page, groupFilters: config.activeGroupFilters };
       lastAppliedFilterHash = `${route.page}::${config.activeGroupFilters.join(',')}`;
     }
   });
 
   onMount(() => {
+    const host = atomicHost();
+    if (host) {
+      const handleRoute = (event: Event) => {
+        route = parseHash((event as CustomEvent<string>).detail);
+      };
+      window.addEventListener('inbox-rs:route', handleRoute);
+      let mounted = true;
+      void host.ui?.getAppLaunchInfo?.().then(({ query }) => {
+        if (!mounted || !query.url) return;
+        let url: URL;
+        try { url = new URL(query.url); } catch { return; }
+        if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password) return;
+        openAdd('bookmark');
+        prefillBookmark = { url: url.href, title: query.title, description: query.description };
+      }).catch(() => undefined);
+      return () => {
+        mounted = false;
+        window.removeEventListener('inbox-rs:route', handleRoute);
+      };
+    }
     const syncRoute = () => {
       route = parseHash(window.location.hash);
     };
@@ -156,6 +179,7 @@
   const routePage = $derived(route.page);
   $effect(() => {
     void routePage;
+    prefillBookmark = undefined;
     activeModal = null;
     editingItem = undefined;
     viewingItem = null;
@@ -227,12 +251,15 @@
       ? { page, groupFilters: $appConfig.activeGroupFilters }
       : { page };
     const hash = formatRoute(target);
-    if (window.location.hash !== hash) {
+    if (atomicHost()) {
+      if (formatRoute(route) !== hash) route = target;
+    } else if (window.location.hash !== hash) {
       window.location.hash = hash;
     }
   }
 
   function openAdd(type: InboxItemType) {
+    prefillBookmark = undefined;
     editingItem = undefined;
     preselectedCollectionId = undefined;
     notePrefillTitle = '';
@@ -361,6 +388,7 @@
   }
 
   function closeModal() {
+    prefillBookmark = undefined;
     activeModal = null;
     editingItem = undefined;
     preselectedCollectionId = undefined;
@@ -506,6 +534,7 @@
       collectionId={preselectedCollectionId}
       prefillTitle={notePrefillTitle}
       {prefillFile}
+      {prefillBookmark}
       onclose={closeModal}
       ondelete={async (item: InboxItem) => { await deleteItem(item.id, item); closeModal(); }}
     />

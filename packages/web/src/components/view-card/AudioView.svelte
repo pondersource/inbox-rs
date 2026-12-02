@@ -2,6 +2,7 @@
   import type { AudioItem } from '@inbox-rs/rs-module';
   import { blobUrls, connected, loadFileBlobUrl, storeItem } from '../../lib/stores';
   import rs from '../../lib/rs';
+  import { atomicHost } from '../../lib/atomic-host';
   import { transcribeAudio } from '../../lib/transcribe';
   import OfflineTranscriptionAssets from '../OfflineTranscriptionAssets.svelte';
 
@@ -83,7 +84,9 @@
   {#if item.duration}
     <span class="duration">{formatDuration(item.duration)}</span>
   {/if}
-  {#if transcribing}
+  {#if atomicHost() && audioSrc && !item.body}
+    <p class="status-text">Transcription is available on the hosted Inbox RS app.</p>
+  {:else if transcribing}
     <p class="status-text">Transcribing...</p>
   {:else if transcriptionError}
     <p class="status-text">Transcription failed</p>
@@ -95,7 +98,7 @@
       >Transcribe</button
     >
   {/if}
-  <OfflineTranscriptionAssets />
+  {#if !atomicHost()}<OfflineTranscriptionAssets />{/if}
 </div>
 
 {#if item.body}

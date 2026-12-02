@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { getPreference, setPreference } from '../lib/atomic-host';
   import type { Snippet } from 'svelte';
   import { onDestroy } from 'svelte';
   import { get } from 'svelte/store';
@@ -74,7 +75,7 @@
 
   function readCollapsed(): boolean {
     try {
-      return localStorage.getItem('inbox-rs:sidebar-collapsed') === '1';
+      return getPreference('inbox-rs:sidebar-collapsed') === '1';
     } catch {
       return false;
     }
@@ -83,7 +84,7 @@
   function toggleCollapsed() {
     collapsed = !collapsed;
     try {
-      localStorage.setItem('inbox-rs:sidebar-collapsed', collapsed ? '1' : '0');
+      setPreference('inbox-rs:sidebar-collapsed', collapsed ? '1' : '0');
     } catch {
       // storage blocked — collapse just won't persist across reloads
     }

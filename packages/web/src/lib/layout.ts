@@ -5,6 +5,7 @@
  */
 
 import { writable } from 'svelte/store';
+import { getPreference, setPreference } from './atomic-host';
 
 export type Layout = 'classic' | 'sidebar';
 
@@ -20,7 +21,7 @@ export function getLayout(): Layout {
   // localStorage can throw a SecurityError when storage is blocked (private
   // mode, blocked cookies, sandboxed iframe); fall back to the default.
   try {
-    const stored = localStorage.getItem(LAYOUT_KEY);
+    const stored = getPreference(LAYOUT_KEY);
     return isLayout(stored) ? stored : DEFAULT_LAYOUT;
   } catch {
     return DEFAULT_LAYOUT;
@@ -30,7 +31,7 @@ export function getLayout(): Layout {
 /** Persist the chosen layout (best-effort — ignores blocked storage). */
 export function setLayout(layout: Layout): void {
   try {
-    localStorage.setItem(LAYOUT_KEY, layout);
+    setPreference(LAYOUT_KEY, layout);
   } catch {
     // storage unavailable — selection won't persist across reloads
   }

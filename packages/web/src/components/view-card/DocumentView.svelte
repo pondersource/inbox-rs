@@ -2,6 +2,7 @@
   import { onDestroy } from 'svelte';
   import type { DocumentItem } from '@inbox-rs/rs-module';
   import rs from '../../lib/rs';
+  import { atomicHost, openAtomicAttachment } from '../../lib/atomic-host';
 
   let { item, titleId }: { item: DocumentItem; titleId: string } = $props();
 
@@ -35,6 +36,10 @@
     docLoading = true;
     docError = false;
     try {
+      if (atomicHost()) {
+        docError = !(await openAtomicAttachment(item.filePath, 'openResource'));
+        return;
+      }
       const file = await rs.inbox.getFile(item.filePath);
       if (file?.data) {
         docBlobUrl = URL.createObjectURL(

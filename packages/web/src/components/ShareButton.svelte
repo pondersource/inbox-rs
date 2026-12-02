@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { atomicHost, openAtomicAttachment } from '../lib/atomic-host';
   import rs from '../lib/rs';
   import { getSharedUrl, saveSharedUrl, verifySharedUrl } from '../lib/shared-state';
 
@@ -43,6 +44,11 @@
     shareState = 'sharing';
 
     try {
+      if (atomicHost()) {
+        if (!filePath || !(await openAtomicAttachment(filePath, 'share'))) throw new Error('Atomic attachment not available');
+        shareState = 'idle';
+        return;
+      }
       const shares = rs.shares;
 
       if (!rs.connected) throw new Error('Not connected to remote storage');

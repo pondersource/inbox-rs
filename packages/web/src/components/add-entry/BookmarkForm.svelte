@@ -6,17 +6,19 @@
 
   let {
     editItem,
+    prefill,
     canSubmit = $bindable(false),
     buildItem = $bindable(),
   }: {
     editItem?: InboxItem;
+    prefill?: { url: string; title?: string; description?: string };
     canSubmit?: boolean;
     buildItem?: BuildItemFn;
   } = $props();
 
-  let url = $state(editItem && 'url' in editItem ? editItem.url : '');
-  let title = $state(editItem?.title ?? '');
-  let description = $state(editItem?.description ?? '');
+  let url = $state(editItem && 'url' in editItem ? editItem.url : prefill?.url ?? '');
+  let title = $state(editItem?.title ?? prefill?.title ?? '');
+  let description = $state(editItem?.description ?? prefill?.description ?? '');
 
   // The URL field is the only required input — title falls back to the URL
   // and description is optional. Surface readiness to the shell so the Save

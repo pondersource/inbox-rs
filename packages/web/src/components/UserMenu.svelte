@@ -2,6 +2,9 @@
   import type { Component } from 'svelte';
   import { tick } from 'svelte';
   import rs from '../lib/rs';
+  import { atomicHost, getPreference, setPreference } from '../lib/atomic-host';
+
+  const embedded = atomicHost();
   import Widget from 'remotestorage-widget';
   import { bulkEnrichProgress, enrichAllBookmarks } from '../lib/enrich';
   import { DEFAULT_SOCKETHUB_ENDPOINT } from '../lib/link-metadata';
@@ -42,7 +45,7 @@
 
   // Theme: synced settings take priority, localStorage is the offline fallback
   let localTheme = $state<'system' | 'light' | 'dark'>(
-    (localStorage.getItem('inbox-rs:theme') as 'system' | 'light' | 'dark') || 'system'
+    (getPreference('inbox-rs:theme') as 'system' | 'light' | 'dark') || 'system'
   );
   const theme = $derived($userSettings.theme ?? localTheme);
 
@@ -59,7 +62,7 @@
 
   function setTheme(t: 'system' | 'light' | 'dark') {
     localTheme = t;
-    localStorage.setItem('inbox-rs:theme', t);
+    setPreference('inbox-rs:theme', t);
     applyTheme(t);
     if ($connected) {
       void updateUserSettings({ theme: t });
@@ -70,16 +73,16 @@
   $effect(() => {
     applyTheme(theme);
     // Keep localStorage in sync so it's available as fallback next load
-    localStorage.setItem('inbox-rs:theme', theme);
+    setPreference('inbox-rs:theme', theme);
   });
 
   // Accent — local-only, shared with the quick-capture app's theme set.
-  const storedAccent = localStorage.getItem('inbox-rs:accent');
+  const storedAccent = getPreference('inbox-rs:accent');
   let accent = $state<Accent>(isAccent(storedAccent) ? storedAccent : 'indigo');
 
   function setAccent(a: Accent) {
     accent = a;
-    localStorage.setItem('inbox-rs:accent', a);
+    setPreference('inbox-rs:accent', a);
     applyAccent(a);
   }
 
@@ -303,7 +306,7 @@
         </div>
 
       {/if}
-      <div class="storage-widget" use:mountStorageWidget></div>
+      {#if !embedded}<div class="storage-widget" use:mountStorageWidget></div>{/if}
 
       {#if $connected}
         <div class="divider"></div>
@@ -327,7 +330,7 @@
           Import Data
           <span class="menu-hint">.zip</span>
         </button>
-        {#if linkPreviewsOn}
+        {#if linkPreviewsOn && (!embedded || embedded.ui?.fetchPublicDocument)}
           <button
             type="button"
             class="menu-item"
@@ -378,7 +381,7 @@
             Off
           </button>
         </div>
-        {#if linkPreviewsOn}
+        {#if linkPreviewsOn && !embedded}
           <form
             class="connect-form"
             onsubmit={(e) => { e.preventDefault(); saveSockethubUrl(); }}

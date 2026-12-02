@@ -1,3 +1,5 @@
+import { atomicHost } from './atomic-host';
+
 /**
  * Link metadata fetching via a Sockethub server's stateless `metadata`
  * platform (Open Graph extraction). The browser can't scrape arbitrary
@@ -128,6 +130,28 @@ export async function fetchLinkMetadata(
   url: string,
   endpoint: string = DEFAULT_SOCKETHUB_ENDPOINT,
 ): Promise<LinkMetadata | null> {
+  const host = atomicHost();
+  if (host) {
+    const page = await host.ui?.fetchPublicDocument?.(url);
+    if (!page) return null;
+    const document = new DOMParser().parseFromString(page.text, 'text/html');
+    const meta = (field: string) =>
+      document
+        .querySelector(`meta[property="${field}"]`)
+        ?.getAttribute('content');
+    return normalizeMetadata(
+      {
+        title: meta('og:title') || document.title,
+        description:
+          meta('og:description') ||
+          document
+            .querySelector('meta[name="description"]')
+            ?.getAttribute('content'),
+        siteName: meta('og:site_name'),
+      },
+      page.url,
+    );
+  }
   const res = await fetch(endpoint, {
     method: 'POST',
     headers: {
