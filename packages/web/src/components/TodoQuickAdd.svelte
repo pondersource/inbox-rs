@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { getPreference, removePreference, setPreference } from '../lib/atomic-host';
   /**
    * Quick-add todo composer, shared by the Todos page and the collection
    * view's Todos section. Plain Enter files a todo instantly; ⌘/Ctrl-Enter
@@ -74,7 +75,7 @@
   const QUICK_ADD_KEY = 'inbox-rs:quickAddCollectionId';
   function readStoredQuickAddId(): string | undefined {
     try {
-      return localStorage.getItem(QUICK_ADD_KEY) ?? undefined;
+      return getPreference(QUICK_ADD_KEY) ?? undefined;
     } catch {
       return undefined;
     }
@@ -114,8 +115,8 @@
     storedQuickAddId = id;
     userPicked = true;
     try {
-      if (id) localStorage.setItem(QUICK_ADD_KEY, id);
-      else localStorage.removeItem(QUICK_ADD_KEY);
+      if (id) setPreference(QUICK_ADD_KEY, id);
+      else removePreference(QUICK_ADD_KEY);
     } catch (error) {
       console.error('Failed to persist quick-add collection', error);
     }

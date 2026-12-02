@@ -7,6 +7,7 @@ import type {
 } from '@inbox-rs/rs-module';
 import { strFromU8, strToU8, unzipSync, zipSync } from 'fflate';
 import { get } from 'svelte/store';
+import { atomicHost } from './atomic-host';
 import rs from './rs';
 import { appConfig, collections, groups, items, userSettings } from './stores';
 
@@ -151,6 +152,13 @@ export async function importFromZipBytes(
     throw new Error(`Unsupported export version: ${manifest.version}`);
   }
 
+  const host = atomicHost();
+  if (host && !host.files?.upload && Object.keys(manifest.files).length) {
+    throw new Error(
+      'Atomic attachment uploads are needed to import this backup.',
+    );
+  }
+
   onProgress?.({ phase: 'reading', current: 1, total: 1 });
 
   // Clear existing data
@@ -259,7 +267,20 @@ export async function importAllData(
   return importFromZipBytes(new Uint8Array(buffer), onProgress);
 }
 
-export function triggerDownload(blob: Blob, filename: string): void {
+export async function triggerDownload(
+  blob: Blob,
+  filename: string,
+): Promise<void> {
+  const host = atomicHost();
+  if (host) {
+    if (!host.ui?.download) {
+      throw new Error(
+        'This version of Atomic cannot download Inbox RS exports.',
+      );
+    }
+    await host.ui.download(blob, filename);
+    return;
+  }
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');
   a.href = url;

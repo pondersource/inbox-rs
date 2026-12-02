@@ -9,6 +9,7 @@
   ],
   "scripts": {
     "dev": "npm run dev --workspace=packages/web",
+    "build:atomic": "npm run build --workspace=@inbox-rs/rs-module && node scripts/gen-plugin-metadata.mjs && vite build --config packages/web/vite.atomic.config.ts",
     "build": "npm run build --workspace=packages/web",
     "vendor:transcription-assets": "npm run vendor:transcription-assets --workspace=packages/web",
     "vendor:transcription-assets:refresh": "npm run vendor:transcription-assets:refresh --workspace=packages/web",
