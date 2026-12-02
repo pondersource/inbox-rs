@@ -185,3 +185,11 @@ jobs:
             tests/e2e/test-results
           retention-days: 7
           if-no-files-found: ignore
+
+  real-atomic-host:
+    needs: build
+    uses: pondersource/unhosted-app-test-suite/.github/workflows/atomic.yml@588cdc57fb431d5add91e5f2ba7cfb447f5467d3
+    with:
+      artifact: atomic-drive-bundle
+      bundle: inbox-rs-0.2.0.js
+      spec: acceptance/atomic-real-host.spec.ts
