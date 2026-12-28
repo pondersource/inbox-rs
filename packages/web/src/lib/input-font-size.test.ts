@@ -28,7 +28,7 @@ import { describe, expect, it } from 'vitest';
  *   introducing one for a form control unless you can guarantee the variable
  *   never resolves below 1rem.
  *
- * See AGENTS.md → "Form controls: never below 1rem".
+ * See APP_NOTES.md → "Form controls: never below 1rem".
  */
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
@@ -175,7 +175,7 @@ describe('form-control font-size floor (iOS Safari focus-zoom prevention)', () =
     expect(
       formatted,
       'Form-control rules must not declare font-size below 1rem (iOS Safari ' +
-        'focus-zoom).\nSee AGENTS.md → "Form controls: never below 1rem".\n' +
+        'focus-zoom).\nSee APP_NOTES.md → "Form controls: never below 1rem".\n' +
         `Violations:\n  ${formatted.join('\n  ')}`,
     ).toEqual([]);
   });
