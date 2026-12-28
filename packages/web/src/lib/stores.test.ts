@@ -338,6 +338,31 @@ describe('loadFileBlobUrl', () => {
     });
   });
 
+  it('asks again, a few times, for a file that is not on the server yet', async () => {
+    vi.useFakeTimers();
+    try {
+      mockFetchFileBlobUrl.mockResolvedValue(null);
+      loadFileBlobUrl('files/late.jpg');
+      loadFileBlobUrl('files/gone.jpg');
+      await vi.advanceTimersByTimeAsync(4_000);
+      expect(mockFetchFileBlobUrl).toHaveBeenCalledTimes(2);
+
+      mockFetchFileBlobUrl.mockImplementation(async (path: string) =>
+        path === 'files/late.jpg' ? 'blob:test/late' : null,
+      );
+      await vi.advanceTimersByTimeAsync(2_000);
+      expect(get(blobUrls)['files/late.jpg']).toBe('blob:test/late');
+
+      // The other file never comes: three more requests, then no more.
+      await vi.advanceTimersByTimeAsync(3_600_000);
+      const requests = mockFetchFileBlobUrl.mock.calls.map(([path]) => path);
+      expect(requests.filter((p) => p === 'files/late.jpg')).toHaveLength(2);
+      expect(requests.filter((p) => p === 'files/gone.jpg')).toHaveLength(4);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('allows re-fetch after a failed attempt', async () => {
     mockFetchFileBlobUrl.mockResolvedValueOnce(null);
 
