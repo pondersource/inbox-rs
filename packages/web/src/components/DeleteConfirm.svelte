@@ -1,10 +1,28 @@
 <script lang="ts">
-  let { onConfirm, onCancel, deleting = false, message = 'Delete this item?' }: {
-    onConfirm: () => void;
+  let {
+    onConfirm,
+    onCancel,
+    deleting = false,
+    message = 'Delete permanently? This can’t be undone.',
+    calendarName,
+    mayReturn = false,
+    keptIn,
+  }: {
+    /** A read-only entry (repeating, attendees) the delete keeps, by calendar. */
+    keptIn?: string;
+    /** The card follows a collection link, so a later change to the kept
+        entry brings it back. */
+    mayReturn?: boolean;
+    /** `alsoCalendar`: also delete the synced calendar entry. */
+    onConfirm: (options: { alsoCalendar: boolean }) => void;
     onCancel: () => void;
     deleting?: boolean;
     message?: string;
+    /** The calendar a synced card's entry lives in — offers deleting it too. */
+    calendarName?: string;
   } = $props();
+
+  let alsoCalendar = $state(true);
 
   /**
    * Escape cancels the confirm. If we're already mid-delete, ignore so the
@@ -24,9 +42,26 @@
 <div class="overlay" role="dialog" aria-modal="true" onclick={() => { if (!deleting) onCancel(); }}>
   <div class="dialog" onclick={(e) => e.stopPropagation()}>
     <p>{message}</p>
+    {#if calendarName}
+      <label class="also">
+        <input type="checkbox" bind:checked={alsoCalendar} disabled={deleting} />
+        <span>Also delete it from the <strong>{calendarName}</strong> calendar</span>
+      </label>
+      <p class="also-hint">
+        {alsoCalendar
+          ? 'Gone from both places. This can’t be undone.'
+          : mayReturn
+            ? `It stays in the ${calendarName} calendar, and only comes back here if it changes there.`
+            : `It stays in the ${calendarName} calendar.`}
+      </p>
+    {:else if keptIn}
+      <p class="also-hint kept">
+        It stays in the {keptIn} calendar (change it there){mayReturn ? ', and comes back here if it changes there' : ''}.
+      </p>
+    {/if}
     <div class="actions">
       <button type="button" class="btn-cancel" onclick={onCancel} disabled={deleting}>Cancel</button>
-      <button type="button" class="btn-confirm" onclick={onConfirm} disabled={deleting}>
+      <button type="button" class="btn-confirm" onclick={() => onConfirm({ alsoCalendar: !!calendarName && alsoCalendar })} disabled={deleting}>
         {deleting ? 'Deleting...' : 'Delete'}
       </button>
     </div>
@@ -62,6 +97,35 @@
     font-size: 0.9rem;
     margin-bottom: 1rem;
     line-height: 1.4;
+  }
+
+  .also {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 0.5rem;
+    margin: -0.25rem 0 1rem;
+    font-size: 0.85rem;
+    color: var(--text-muted);
+    cursor: pointer;
+    min-height: 44px;
+  }
+
+  .also-hint.kept {
+    margin-top: 0;
+  }
+
+  .also-hint {
+    margin: -0.85rem 0 1rem;
+    font-size: 0.78rem;
+    color: var(--text-muted);
+    line-height: 1.4;
+  }
+
+  .also input {
+    width: 18px;
+    height: 18px;
+    accent-color: var(--danger);
   }
 
   .actions {

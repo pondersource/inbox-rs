@@ -1,4 +1,3 @@
-import type { MigrateResult } from 'rs-migrate';
 import {
   legacyBinaryStringToArrayBuffer,
   recoverLegacyBinaryStringEncoding,
@@ -8,8 +7,10 @@ import {
   appConfigSchema,
   audioMetaSchema,
   bookmarkSchema,
+  calendarAccountSchema,
   collectionGroupSchema,
   collectionSchema,
+  columnSetSchema,
   documentMetaSchema,
   emailSchema,
   imageMetaSchema,
@@ -20,15 +21,43 @@ import {
 } from './schemas.js';
 import type {
   AppConfig,
+  CalendarAccountCalendar,
+  CalendarAccountRecord,
   Collection,
   CollectionGroup,
+  ColumnSet,
   InboxItem,
   InboxItemType,
   UserSettings,
 } from './types.js';
+import type { MigrateResult } from './vendor/rs-migrate.js';
 
 export { recoverLegacyBinaryStringEncoding } from './legacy/binary-recovery.js';
+export type {
+  ArticleFetchCode,
+  DownloadedImage,
+  FetchedArticle,
+  ImageDownloadCode,
+  LinkEvent,
+  LinkMetadata,
+  SockethubInfo,
+} from './link-metadata.js';
+export {
+  ArticleFetchError,
+  DEFAULT_SOCKETHUB_ENDPOINT,
+  downloadLinkImage,
+  fetchArticle,
+  fetchLinkMetadata,
+  fetchSockethubInfo,
+  ImageDownloadError,
+  imageExtension,
+  isPlaceholderImage,
+  normalizeMetadata,
+  supportsArticleFetch,
+  supportsImageDownload,
+} from './link-metadata.js';
 export { migrator, wrapCodeBlock } from './migrations.js';
+export { noteTitleFromBody, truncateTitle } from './note-title.js';
 export type {
   BrowserStorageArea,
   ConfigStore,
@@ -46,6 +75,30 @@ export {
   parseUserAddress,
   schemeForHost,
 } from './runtime.js';
+export type { ScheduleInput, ScheduleKind } from './schedule.js';
+export { applySchedule, eventSchedule } from './schedule.js';
+export type {
+  RefreshTagNamesOptions,
+  TagNameCache,
+  TagNameStorage,
+} from './tag-names.js';
+export {
+  browserTagNameStorage,
+  countTagNames,
+  loadTagNames,
+  refreshTagNames,
+  TAG_NAMES_STORAGE_KEY,
+} from './tag-names.js';
+export type { TagCount } from './tags.js';
+export {
+  cleanTags,
+  completeTagList,
+  normalizeTag,
+  parseTagList,
+  readsAsTitleTag,
+  splitTitleTags,
+  suggestForTagList,
+} from './tags.js';
 
 /** Current item types — legacy types like 'voice-memo' are excluded */
 const CURRENT_TYPES: Set<string> = new Set<string>([
@@ -61,10 +114,17 @@ const CURRENT_TYPES: Set<string> = new Set<string>([
 
 export type {
   AppConfig,
+  ArticleCopyFields,
   AudioItem,
+  BoardColumn,
   BookmarkItem,
+  CalendarAccountCalendar,
+  CalendarAccountRecord,
   Collection,
+  CollectionCalendarLink,
   CollectionGroup,
+  CollectionViewMode,
+  ColumnSet,
   DocumentItem,
   EmailItem,
   ImageItem,
@@ -72,9 +132,18 @@ export type {
   InboxItemBase,
   InboxItemType,
   NoteItem,
+  PlanKind,
   TodoItem,
   UserSettings,
   VideoItem,
+} from './types.js';
+export {
+  ARTICLE_FIELDS,
+  ARTICLE_MIME_TYPE,
+  articleCopyOf,
+  articleFilePath,
+  BOARD_UNSORTED,
+  withoutArticleCopy,
 } from './types.js';
 
 export interface InboxModuleExports {
@@ -90,7 +159,16 @@ export interface InboxModuleExports {
   removeFile(path: string): Promise<void>;
   getFile(
     path: string,
+    cachedOnly?: boolean,
   ): Promise<{ data: ArrayBuffer; mimeType: string } | undefined>;
+  /** Store a file on its own, for one an item points at by a second path. */
+  storeFile(path: string, mimeType: string, data: ArrayBuffer): Promise<void>;
+  /**
+   * Read a UTF-8 text file (a saved article) as text. When the server
+   * cannot be reached, this device's own copy is returned. With
+   * `cachedOnly`, only this device's copy is read and nothing is fetched.
+   */
+  getTextFile(path: string, cachedOnly?: boolean): Promise<string | undefined>;
   getConfig(): Promise<AppConfig>;
   setConfig(config: AppConfig): Promise<void>;
   getUserSettings(): Promise<UserSettings>;
@@ -99,10 +177,16 @@ export interface InboxModuleExports {
   getCollectionById(id: string): Promise<Collection | undefined>;
   storeCollection(collection: Collection): Promise<void>;
   removeCollection(id: string): Promise<void>;
+  getAllColumnSets(): Promise<Record<string, ColumnSet>>;
+  storeColumnSet(set: ColumnSet): Promise<void>;
+  removeColumnSet(id: string): Promise<void>;
   getAllGroups(): Promise<Record<string, CollectionGroup>>;
   getGroupById(id: string): Promise<CollectionGroup | undefined>;
   storeGroup(group: CollectionGroup): Promise<void>;
   removeGroup(id: string): Promise<void>;
+  getAllCalendarAccounts(): Promise<Record<string, CalendarAccountRecord>>;
+  storeCalendarAccount(account: CalendarAccountRecord): Promise<void>;
+  removeCalendarAccount(id: string): Promise<void>;
   onChange(handler: (event: unknown) => void): void;
   runAllMigrations(): Promise<MigrateResult[]>;
 }
@@ -140,8 +224,15 @@ type RSPrivateClient = {
     path: string,
     data: ArrayBuffer,
   ): Promise<unknown>;
-  getFile(path: string): Promise<unknown>;
+  getFile(path: string, maxAge?: false | number): Promise<unknown>;
   remove(path: string): Promise<unknown>;
+  makePath(path: string): string;
+  storage?: {
+    remote?: {
+      connected: boolean;
+      delete(path: string): Promise<{ statusCode?: number }>;
+    };
+  };
   on(event: 'change', handler: (event: unknown) => void): void;
 };
 
@@ -164,7 +255,37 @@ const InboxModule = {
     privateClient.declareType('app-config', appConfigSchema);
     privateClient.declareType('user-settings', userSettingsSchema);
     privateClient.declareType('collection', collectionSchema);
+    privateClient.declareType('column-set', columnSetSchema);
     privateClient.declareType('collection-group', collectionGroupSchema);
+    privateClient.declareType('calendar-account', calendarAccountSchema);
+
+    /**
+     * Delete a binary. `remove` works through the local cache and skips a
+     * path this device has never read or written (`Cannot delete
+     * non-existing node`), which would leave a file stored by another
+     * device on the server with nothing pointing at it. Such a file is
+     * deleted on the server directly, and a failure there is thrown.
+     * `remote.connected` says an account is configured, not that the server
+     * can be reached, so that includes being offline. With no account there
+     * is no server to ask; the cache remove is still attempted.
+     */
+    async function removeStoredFile(path: string): Promise<void> {
+      const cached = (await privateClient.getFile(path, false)) as
+        | { data?: unknown }
+        | undefined;
+      const remote = privateClient.storage?.remote;
+      if (cached?.data === undefined && remote?.connected) {
+        const { statusCode } = await remote.delete(
+          privateClient.makePath(path),
+        );
+        // 404: already gone, which is what was asked for.
+        if (statusCode && statusCode >= 400 && statusCode !== 404) {
+          throw new Error(`Deleting ${path} failed: HTTP ${statusCode}`);
+        }
+        return;
+      }
+      await privateClient.remove(path);
+    }
 
     return {
       exports: {
@@ -267,28 +388,43 @@ const InboxModule = {
         },
 
         async remove(id: string, item?: InboxItem): Promise<void> {
-          // Metadata first, then the binary. If the second call fails
-          // (network drop mid-operation), the failure mode is an orphaned,
-          // invisible file — harmless and reclaimable. The previous order
-          // (file first) could strand an item whose file was already gone:
-          // a permanently broken card in every client.
+          // Metadata first, then the binaries. The card is gone once its
+          // item is, so a binary that cannot be deleted (offline, a server
+          // error) is logged and does not fail the removal. That leaves an
+          // orphaned, invisible file — harmless and reclaimable. The
+          // previous order (file first) could strand an item whose file was
+          // already gone: a permanently broken card in every client.
           await privateClient.remove(`items/${id}`);
-          if (item && 'filePath' in item && item.filePath) {
-            await privateClient.remove(item.filePath);
-          }
-          if (item && 'thumbPath' in item && item.thumbPath) {
-            await privateClient.remove(item.thumbPath);
+          const paths = [
+            item && 'filePath' in item ? item.filePath : undefined,
+            item && 'thumbPath' in item ? item.thumbPath : undefined,
+            item && 'articlePath' in item ? item.articlePath : undefined,
+          ];
+          for (const path of paths) {
+            if (!path) continue;
+            try {
+              await removeStoredFile(path);
+            } catch (error) {
+              console.error(
+                "[inbox] could not delete a removed card's file:",
+                path,
+                error,
+              );
+            }
           }
         },
 
         async removeFile(path: string): Promise<void> {
-          await privateClient.remove(path);
+          await removeStoredFile(path);
         },
 
         async getFile(
           path: string,
+          cachedOnly = false,
         ): Promise<{ data: ArrayBuffer; mimeType: string } | undefined> {
-          const file = (await privateClient.getFile(path)) as
+          const file = (await (cachedOnly
+            ? privateClient.getFile(path, false)
+            : privateClient.getFile(path))) as
             | {
                 data: ArrayBuffer | string;
                 mimeType?: string;
@@ -305,6 +441,39 @@ const InboxModule = {
               ? legacyBinaryStringToArrayBuffer(file.data)
               : recoverLegacyBinaryStringEncoding(file.data);
           return { data, mimeType };
+        },
+
+        async storeFile(
+          path: string,
+          mimeType: string,
+          data: ArrayBuffer,
+        ): Promise<void> {
+          await privateClient.storeFile(mimeType, path, data);
+        },
+
+        async getTextFile(
+          path: string,
+          cachedOnly = false,
+        ): Promise<string | undefined> {
+          type TextFile = { data?: ArrayBuffer | string } | undefined;
+          let file: TextFile;
+          try {
+            file = (await (cachedOnly
+              ? privateClient.getFile(path, false)
+              : privateClient.getFile(path))) as TextFile;
+          } catch (error) {
+            if (cachedOnly) throw error;
+            // The freshness check failed (the server is unreachable): the
+            // copy this device already has is still the article.
+            file = (await privateClient.getFile(path, false)) as TextFile;
+          }
+          if (file?.data === undefined) return undefined;
+          // remotestoragejs hands text back already decoded, and bytes when
+          // this device stored the file itself. `getFile` above is for
+          // binaries: its legacy recovery would mangle either shape of text.
+          return typeof file.data === 'string'
+            ? file.data
+            : new TextDecoder('utf-8').decode(file.data);
         },
 
         async getConfig(): Promise<AppConfig> {
@@ -358,6 +527,26 @@ const InboxModule = {
           await privateClient.remove(`collections/${id}`);
         },
 
+        async getAllColumnSets(): Promise<Record<string, ColumnSet>> {
+          // See `getAll` above for why we pass `maxAge: false`.
+          const sets = (await privateClient.getAll('boards/', false)) as
+            | Record<string, ColumnSet>
+            | undefined;
+          return sets || {};
+        },
+
+        async storeColumnSet(set: ColumnSet): Promise<void> {
+          await privateClient.storeObject(
+            'column-set',
+            `boards/${set.id}`,
+            set,
+          );
+        },
+
+        async removeColumnSet(id: string): Promise<void> {
+          await privateClient.remove(`boards/${id}`);
+        },
+
         async getAllGroups(): Promise<Record<string, CollectionGroup>> {
           // See `getAll` above for why we pass `maxAge: false`.
           const groups = (await privateClient.getAll('groups/', false)) as
@@ -384,6 +573,31 @@ const InboxModule = {
           await privateClient.remove(`groups/${id}`);
         },
 
+        async getAllCalendarAccounts(): Promise<
+          Record<string, CalendarAccountRecord>
+        > {
+          // See `getAll` above for why we pass `maxAge: false`.
+          const accounts = (await privateClient.getAll(
+            'calendar-accounts/',
+            false,
+          )) as Record<string, CalendarAccountRecord> | undefined;
+          return accounts || {};
+        },
+
+        async storeCalendarAccount(
+          account: CalendarAccountRecord,
+        ): Promise<void> {
+          await privateClient.storeObject(
+            'calendar-account',
+            `calendar-accounts/${account.id}`,
+            account,
+          );
+        },
+
+        async removeCalendarAccount(id: string): Promise<void> {
+          await privateClient.remove(`calendar-accounts/${id}`);
+        },
+
         onChange(handler: (event: unknown) => void): void {
           privateClient.on('change', handler);
         },
@@ -392,7 +606,7 @@ const InboxModule = {
           return migrator.migrateAll('items', {
             getAll: () =>
               privateClient
-                .getAll('items/')
+                .getAll('items/', false)
                 .then((r) => (r ?? {}) as Record<string, unknown>),
             save: async (key: string, doc: Record<string, unknown>) => {
               await privateClient.storeObject(

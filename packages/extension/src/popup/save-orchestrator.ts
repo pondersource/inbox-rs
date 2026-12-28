@@ -15,12 +15,27 @@
  * spinner in `finally` regardless of outcome.
  */
 
-import type { NoteItem } from '@inbox-rs/rs-module';
+import {
+  type BookmarkItem,
+  type LinkEvent,
+  type NoteItem,
+  noteTitleFromBody,
+  parseTagList,
+} from '@inbox-rs/rs-module';
 import type { DirectRS } from '../lib/rs';
-import { saveAsBookmark, saveAsImage } from './save-logic';
+import type { ExtractedArticle } from './article';
+import { saveAsBookmark, saveAsImage, savePageText } from './save-logic';
 
-/** Tagged outcome for a save attempt. Errors never throw — they become `{ ok: false }`. */
-export type SaveResult = { ok: true } | { ok: false; error: string };
+/**
+ * Tagged outcome for a save attempt. Errors never throw — they become
+ * `{ ok: false }`. `articleWords` is set when a text copy of the page's
+ * article was kept with the bookmark. `textDeclined` is the bookmark that
+ * was saved without one because its page does not read as an article: the
+ * popup offers to keep that page's text anyway.
+ */
+export type SaveResult =
+  | { ok: true; articleWords?: number; textDeclined?: BookmarkItem }
+  | { ok: false; error: string };
 
 export interface SavePageOrchestratorParams {
   rs: DirectRS;
@@ -34,6 +49,11 @@ export interface SavePageOrchestratorParams {
   favicon: string;
   siteName: string;
   isDirectImage: boolean;
+  event?: LinkEvent;
+  /** The Tags field as typed: names separated by spaces or commas. */
+  tags?: string;
+  /** Reads the article out of the open page; see `SavePageParams`. */
+  readArticle?: () => Promise<ExtractedArticle | null>;
   /** Override for tests; defaults to `crypto.randomUUID()`. */
   generateId?: () => string;
   /** Override for tests; defaults to `new Date().toISOString()`. */
@@ -50,6 +70,7 @@ export async function runSavePage(
 ): Promise<SaveResult> {
   const id = params.generateId?.() ?? crypto.randomUUID();
   const createdAt = params.now?.() ?? new Date().toISOString();
+  const tags = parseTagList(params.tags ?? '');
 
   if (params.isDirectImage) {
     try {
@@ -59,6 +80,7 @@ export async function runSavePage(
         pageUrl: params.pageUrl,
         pageTitle: params.pageTitle,
         pageNote: params.pageNote,
+        tags,
         createdAt,
       });
       if (result) return { ok: true };
@@ -69,7 +91,7 @@ export async function runSavePage(
   }
 
   try {
-    await saveAsBookmark({
+    const bookmark = await saveAsBookmark({
       rs: params.rs,
       id,
       pageUrl: params.pageUrl,
@@ -81,9 +103,49 @@ export async function runSavePage(
       ogImage: params.ogImage,
       favicon: params.favicon,
       siteName: params.siteName,
+      event: params.event,
+      readArticle: params.readArticle,
+      tags,
       createdAt,
     });
-    return { ok: true };
+    if (bookmark.articleWords) {
+      return { ok: true, articleWords: bookmark.articleWords };
+    }
+    return bookmark.articleChecked && !bookmark.articlePath
+      ? { ok: true, textDeclined: bookmark }
+      : { ok: true };
+  } catch (e) {
+    return { ok: false, error: errorMessage(e) };
+  }
+}
+
+export interface SavePageTextOrchestratorParams {
+  rs: DirectRS;
+  /** The bookmark a save just reported as `textDeclined`. */
+  bookmark: BookmarkItem;
+  /** Reads the open page's text, article or not; null when it has none. */
+  readText: () => Promise<ExtractedArticle | null>;
+  /** Override for tests; defaults to `new Date().toISOString()`. */
+  now?: () => string;
+}
+
+/**
+ * Keep the text of the page just saved, though it does not read as an
+ * article. Resolves with the number of words kept. Always resolves.
+ */
+export async function runSavePageText(
+  params: SavePageTextOrchestratorParams,
+): Promise<{ ok: true; words: number } | { ok: false; error: string }> {
+  try {
+    const words = await savePageText({
+      rs: params.rs,
+      bookmark: params.bookmark,
+      readText: params.readText,
+      savedAt: params.now?.() ?? new Date().toISOString(),
+    });
+    return words
+      ? { ok: true, words }
+      : { ok: false, error: 'This page has no text to keep' };
   } catch (e) {
     return { ok: false, error: errorMessage(e) };
   }
@@ -93,6 +155,8 @@ export interface SaveNoteOrchestratorParams {
   rs: DirectRS;
   noteTitle: string;
   noteBody: string;
+  /** The Tags field as typed: names separated by spaces or commas. */
+  tags?: string;
   generateId?: () => string;
   now?: () => string;
 }
@@ -110,12 +174,14 @@ export async function runSaveNote(
   const id = params.generateId?.() ?? crypto.randomUUID();
   const createdAt = params.now?.() ?? new Date().toISOString();
 
+  const tags = parseTagList(params.tags ?? '');
   const item: NoteItem = {
     id,
     type: 'note',
-    title: params.noteTitle.trim() || body.slice(0, 50),
+    title: params.noteTitle.trim() || noteTitleFromBody(body),
     body,
     createdAt,
+    ...(tags.length ? { tags } : {}),
   };
 
   try {

@@ -10,19 +10,25 @@
  * (Chrome Web Store / AMO / Thunderbird ATN). Stores reject re-uploads of
  * an existing version, so burning a version number on a no-op release
  * costs us a real version we can't reuse later. This script bumps each
- * extension only when its effective bundle has actually changed since the
- * previous tag — that is, when something under its package directory or
- * the shared rs-module changed.
+ * extension only when something under its package directory, the shared
+ * rs-module, or `bun.lock` changed since the previous tag — see
+ * `classifyChanges` below for why the lockfile counts. That's a path
+ * check, not a comparison of the built artifact, so it deliberately
+ * over-bumps (a test-only edit still burns a version) rather than risk
+ * shipping changed bytes under a version a store has already seen.
  *
  * Usage (called from .github/workflows/release.yml):
  *   node scripts/release-bump.mjs <new-version>
+ *
+ * Under GitHub Actions it also writes `extension_bumped` and
+ * `thunderbird_bumped` step outputs, which gate the store publish jobs.
  *
  * The pure functions `classifyChanges` and `planBumps` are exported for
  * unit tests so we don't have to spin up fixture git repos.
  */
 
 import { execFileSync } from 'node:child_process';
-import { readFileSync, writeFileSync } from 'node:fs';
+import { appendFileSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -34,8 +40,8 @@ const rootDir = resolve(scriptDir, '..');
  * changed since the previous release tag.
  *
  * - rs-module changes propagate to BOTH extensions (they bundle it).
- * - Lockfile changes propagate to BOTH extensions: `npm ci` runs before
- *   the extension build, so a lockfile-only update (`npm audit fix`,
+ * - Lockfile changes propagate to BOTH extensions: `bun install --frozen-lockfile` runs before
+ *   the extension build, so a lockfile-only update (`bun update`,
  *   transitive resolution refresh, etc.) can bump bundled libs like
  *   `webextension-polyfill`/`remotestoragejs` and produce a different
  *   ZIP/XPI under an unchanged manifest version. Stores reject that;
@@ -56,7 +62,7 @@ export function classifyChanges(changedFiles) {
   const inThunderbird = changedFiles.some((f) =>
     f.startsWith('packages/thunderbird/'),
   );
-  const inLockfile = changedFiles.some((f) => f === 'package-lock.json');
+  const inLockfile = changedFiles.some((f) => f === 'bun.lock');
   return {
     rsModuleChanged: inRsModule,
     lockfileChanged: inLockfile,
@@ -132,7 +138,7 @@ function setVersionInFile(absPath, version) {
 }
 
 function formatFiles(files) {
-  execFileSync('npx', ['biome', 'format', '--write', ...files], {
+  execFileSync('bun', ['run', 'biome', 'format', '--write', ...files], {
     cwd: rootDir,
     stdio: 'inherit',
   });
@@ -180,12 +186,12 @@ export function main(argv = process.argv) {
 
   if (!classification.extensionNeedsBump) {
     console.log(
-      '[release-bump] extension version pinned — no changes to packages/extension/, packages/rs-module/, or package-lock.json',
+      '[release-bump] extension version pinned — no changes to packages/extension/, packages/rs-module/, or bun.lock',
     );
   }
   if (!classification.thunderbirdNeedsBump) {
     console.log(
-      '[release-bump] thunderbird version pinned — no changes to packages/thunderbird/, packages/rs-module/, or package-lock.json',
+      '[release-bump] thunderbird version pinned — no changes to packages/thunderbird/, packages/rs-module/, or bun.lock',
     );
   }
 
@@ -196,6 +202,19 @@ export function main(argv = process.argv) {
   }
 
   formatFiles(plan.map(({ file }) => file));
+
+  if (process.env.GITHUB_OUTPUT) {
+    appendFileSync(process.env.GITHUB_OUTPUT, bumpOutputs(classification));
+  }
+}
+
+/** `key=value` lines for $GITHUB_OUTPUT. Pure function — no I/O. */
+export function bumpOutputs(classification) {
+  return [
+    `extension_bumped=${classification.extensionNeedsBump}`,
+    `thunderbird_bumped=${classification.thunderbirdNeedsBump}`,
+    '',
+  ].join('\n');
 }
 
 if (import.meta.url === `file://${process.argv[1]}`) {

@@ -1,6 +1,6 @@
 {
   "name": "@inbox-rs/rs-module",
-  "version": "2.4.4",
+  "version": "2.8.0",
   "private": true,
   "type": "module",
   "main": "dist/index.js",
@@ -24,8 +24,7 @@
     "test": "vitest run"
   },
   "dependencies": {
-    "remotestoragejs": "file:../../vendor/remotestoragejs-2.0.0-beta.10-pondersource.9-preview.9.tgz",
-    "rs-migrate": "^1.0.2"
+    "remotestoragejs": "file:../../vendor/remotestoragejs-2.0.0-beta.10-pondersource.10-atomic.1.tgz"
   },
   "devDependencies": {
     "typescript": "^5.4.0",

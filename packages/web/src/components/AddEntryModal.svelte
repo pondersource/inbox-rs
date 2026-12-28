@@ -9,10 +9,32 @@
   } from '../lib/stores';
   import {
     type BuildItemFn,
+    initialDestination,
     shouldShowCollectionPicker,
     shouldSubmitAddEntryForm,
+    shouldUseRecentDestination,
   } from '../lib/add-entry-modal';
-  import { enrichBookmark, needsEnrichment } from '../lib/enrich';
+  import { get } from 'svelte/store';
+  import {
+    collections,
+    hiddenCollectionIds,
+    keepTodoVisible,
+    sessionPinGeneration,
+  } from '../lib/stores';
+  import { todoDestinationDefault } from '../lib/todo-destination';
+  import { fillNewBookmark } from '../lib/article-copy';
+  import { needsEnrichment } from '../lib/enrich';
+  import {
+    recordCollectionUse,
+    type FilingSubject,
+  } from '../lib/collection-suggest';
+  import { formatScheduled, type PendingSchedule } from '../lib/schedule';
+  import { applyPendingSchedule } from '../lib/schedule-sync';
+  import { showToast } from '../lib/toast';
+  import CollectionPicker from './CollectionPicker.svelte';
+  import ScheduleSheet from './ScheduleSheet.svelte';
+  import { applyPlan, type Plan, planLabel } from '../lib/plan';
+  import { todayStart } from '../lib/now';
   import BookmarkForm from './add-entry/BookmarkForm.svelte';
   import NoteForm from './add-entry/NoteForm.svelte';
   import ImageForm from './add-entry/ImageForm.svelte';
@@ -20,26 +42,45 @@
   import DocumentForm from './add-entry/DocumentForm.svelte';
   import EmailForm from './add-entry/EmailForm.svelte';
   import TodoForm from './add-entry/TodoForm.svelte';
+  import TagEditor from './tags/TagEditor.svelte';
+  import { cleanTags, itemTags, withTags } from '../lib/tags';
 
   let {
     type,
     editItem = undefined,
     collectionId = undefined,
     prefillTitle = '',
+    prefillTags = [],
+    prefillPlan = null,
     prefillFile = undefined,
     onclose,
     ondelete,
   }: {
     type: InboxItemType;
     editItem?: InboxItem;
-    collectionId?: string;
+    /** Where the add originated: a collection id targets it, `null` means the
+        caller deliberately chose no collection, `undefined` means no context.
+        See `initialDestination`. */
+    collectionId?: string | null;
     prefillTitle?: string;
+    /** Tags the new item starts with: typed where it was opened from, or
+        the ones that list is filtered by. */
+    prefillTags?: readonly string[];
+    /** Soft plan picked before opening (Todos quick-add), applied on save. */
+    prefillPlan?: Plan | null;
     prefillFile?: File;
     onclose: () => void;
     ondelete?: (item: InboxItem) => void;
   } = $props();
 
   const isEdit = !!editItem;
+  // The form has a Tags row, so nothing in a title is read for tags here:
+  // whoever opens the form with a typed title sends its `#words` along as
+  // `prefillTags` (and sends pasted text as it reads).
+  // svelte-ignore state_referenced_locally
+  let tags = $state(
+    cleanTags([...(editItem ? itemTags(editItem) : []), ...prefillTags]),
+  );
   let saving = $state(false);
   let error = $state('');
 
@@ -48,21 +89,41 @@
   // reads `formCanSubmit` to gate the action button.
   let formCanSubmit = $state(false);
   let formBuildItem = $state<BuildItemFn | undefined>(undefined);
+  // Live draft fields mirrored up from the per-type forms — they feed the
+  // filing picker's content-match suggestions before the item exists.
+  let draftTitle = $state('');
+  let draftUrl = $state('');
 
-  // Initial destination for new items: honour the caller's explicit
-  // `collectionId` prop (e.g. a collection quick-add button), otherwise leave
-  // unset. For todos, unset means "unfiled" — we deliberately don't
-  // auto-select organization so capture stays frictionless. For refs, unset
-  // means Inbox.
-  let selectedCollectionId = $state<string | undefined>(collectionId);
+  /**
+   * The default destination for callers that gave no context. Todos only,
+   * and the same rule as the Todos page composer (`todo-destination.ts`):
+   * recency when the view is unfiltered, and never a collection the current
+   * filter hides. The meta strip's Unfiled reset makes escaping it one click.
+   * Refs deliberately opt out — capturing from the inbox should land in the
+   * Inbox, not get whisked off to wherever you last filed something. Recency
+   * still ranks the picker's suggestions, so the last target is one tap away.
+   * Edit mode never shows the destination field, so it always starts unset.
+   */
+  function rememberedDestination(): string | undefined {
+    if (!shouldUseRecentDestination(isEdit, type)) return undefined;
+    return get(todoDestinationDefault);
+  }
+
+  let selectedCollectionId = $state<string | undefined>(
+    initialDestination(collectionId, rememberedDestination()),
+  );
   let collectionPickerOpen = $state(false);
-  let collectionPickerEl = $state<HTMLDivElement>();
-  let collectionPickerTriggerEl = $state<HTMLButtonElement>();
-  // Collection dropdown menu position, computed when opened. Positioned
-  // with `position: fixed` so it escapes the modal's `overflow: hidden`
-  // (note modal) and the modal's rounded border clipping (other modals).
-  // Flips upward when there's no room below.
-  let pickerMenuStyle = $state('');
+  // A todo's default destination keeps following the Todos filter while
+  // the modal is open (a synced filter change can hide it, or bring the
+  // only visible collection into view): same rule as the quick-add
+  // composer. Only the unpicked default moves — a destination the user
+  // picked here, or the opener fixed (`collectionId` given), is kept.
+  let pickedExplicitly = false;
+  $effect(() => {
+    if (pickedExplicitly || isEdit || type !== 'todo') return;
+    if (collectionId !== undefined) return;
+    selectedCollectionId = $todoDestinationDefault;
+  });
   // For refs, `undefined` means Inbox. For todos, `undefined` means unfiled:
   // no collectionId is written, and the todo stays available to organize
   // later without creating any synthetic group or collection.
@@ -70,17 +131,29 @@
   const noCollectionLabel = 'Inbox';
 
   // `undefined` is the non-collection sentinel: Inbox for refs, unfiled for
-  // todos.
-  const collectionLabel = $derived.by(() => {
-    if (selectedCollectionId === undefined) {
-      return isTodoType ? 'Unfiled' : noCollectionLabel;
+  // todos. Resolved to display parts so the trigger chip can mirror the card
+  // view's location styling (colored dot + group-colored prefix).
+  const selectedLocation = $derived.by(() => {
+    if (selectedCollectionId !== undefined) {
+      for (const group of $sortedGroups) {
+        const cols = $groupCollections[group.id] ?? [];
+        const found = cols.find((c) => c.id === selectedCollectionId);
+        if (found) {
+          return {
+            name: found.name,
+            color: found.color || '#6366f1',
+            groupName: group.name,
+            groupColor: group.color || 'var(--accent)',
+          };
+        }
+      }
     }
-    for (const group of $sortedGroups) {
-      const cols = $groupCollections[group.id] ?? [];
-      const found = cols.find((c) => c.id === selectedCollectionId);
-      if (found) return found.name;
-    }
-    return isTodoType ? 'Unfiled' : noCollectionLabel;
+    return {
+      name: isTodoType ? 'Unfiled' : noCollectionLabel,
+      color: '#9ca3af',
+      groupName: undefined,
+      groupColor: undefined,
+    };
   });
 
   // Whether the user has any real grouped collections at all. Todo capture
@@ -119,78 +192,71 @@
     email: 'Edit Email',
   };
 
-  $effect(() => {
-    if (!collectionPickerOpen) return;
-    const onDoc = (e: MouseEvent) => {
-      if (collectionPickerEl && !collectionPickerEl.contains(e.target as Node))
-        collectionPickerOpen = false;
-    };
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') collectionPickerOpen = false;
-    };
-    // Re-position on resize/scroll so the fixed-position menu stays anchored
-    // to the trigger — the modal content can scroll behind it, and on mobile
-    // the viewport can change on orientation / keyboard appearance.
-    const reposition = () => positionPickerMenu();
-    document.addEventListener('mousedown', onDoc);
-    document.addEventListener('keydown', onKey);
-    window.addEventListener('resize', reposition);
-    window.addEventListener('scroll', reposition, true);
-    return () => {
-      document.removeEventListener('mousedown', onDoc);
-      document.removeEventListener('keydown', onKey);
-      window.removeEventListener('resize', reposition);
-      window.removeEventListener('scroll', reposition, true);
-    };
-  });
-
   function selectCollection(id: string | undefined) {
     selectedCollectionId = id;
+    pickedExplicitly = true;
     collectionPickerOpen = false;
   }
 
-  /**
-   * Compute the dropdown menu position relative to the trigger using
-   * viewport coordinates. We render the menu with `position: fixed` so it
-   * escapes the modal's clipping contexts (overflow: hidden on the note
-   * modal, rounded border on others) and can always extend past the modal.
-   * If there's not enough room below the trigger for the menu (max 320px),
-   * flip it to open upward.
-   */
-  function positionPickerMenu() {
-    if (!collectionPickerTriggerEl) return;
-    const rect = collectionPickerTriggerEl.getBoundingClientRect();
-    const viewportHeight = window.innerHeight;
-    const menuMaxHeight = 320;
-    const gap = 4;
-    const spaceBelow = viewportHeight - rect.bottom - gap;
-    const spaceAbove = rect.top - gap;
-    const preferUp =
-      spaceBelow < Math.min(menuMaxHeight, 200) && spaceAbove > spaceBelow;
-    const maxHeight = Math.max(
-      120,
-      Math.min(menuMaxHeight, preferUp ? spaceAbove : spaceBelow),
-    );
-    const left = rect.left;
-    const width = rect.width;
-    if (preferUp) {
-      const bottom = viewportHeight - rect.top + gap;
-      pickerMenuStyle = `left: ${left}px; width: ${width}px; bottom: ${bottom}px; max-height: ${maxHeight}px;`;
-    } else {
-      const top = rect.bottom + gap;
-      pickerMenuStyle = `left: ${left}px; width: ${width}px; top: ${top}px; max-height: ${maxHeight}px;`;
-    }
+  // ── Optional capture-time schedule ("When?" chip → ScheduleSheet in pick
+  // mode). New items only: editing a schedule lives in the card view's
+  // sheet, and edits preserve existing schedule fields via build-item.
+  let pendingSchedule = $state<PendingSchedule | null>(null);
+  // …or, for todos, a soft plan ("next week"). Mutually exclusive.
+  // svelte-ignore state_referenced_locally
+  let pendingPlan = $state<Plan | null>(prefillPlan);
+  let scheduleSheetOpen = $state(false);
+
+  const whenLabel = $derived(
+    pendingSchedule
+      ? formatScheduled({
+          startsAt: pendingSchedule.start.toISOString(),
+          endsAt: pendingSchedule.end?.toISOString(),
+          allDay: pendingSchedule.allDay,
+        })
+      : pendingPlan && isTodoType
+        ? planLabel(pendingPlan, new Date($todayStart))
+        : 'When?',
+  );
+
+  function handleSchedulePick(schedule: PendingSchedule | null) {
+    pendingSchedule = schedule;
+    if (schedule) pendingPlan = null;
+    scheduleSheetOpen = false;
   }
 
-  function togglePicker() {
-    if (!collectionPickerOpen) positionPickerMenu();
-    collectionPickerOpen = !collectionPickerOpen;
+  function handlePlanPick(plan: Plan | null) {
+    pendingPlan = plan;
+    if (plan) pendingSchedule = null;
+    scheduleSheetOpen = false;
   }
+
+  /**
+   * What the CollectionPicker files. The item doesn't exist yet, so this is
+   * a lightweight subject built from the live draft fields — the typed
+   * title/URL feed name- and site-match suggestions; with nothing typed yet
+   * they degrade gracefully to recency. `collectionId` reflects the pending
+   * selection so the picker excludes it from the list and offers the
+   * Inbox/Unfiled row to clear it.
+   */
+  const pickerSubject = $derived<FilingSubject>({
+    id: editItem?.id,
+    title: draftTitle,
+    url: draftUrl || undefined,
+    collectionId: selectedCollectionId,
+    isTodo: isTodoType,
+  });
 
   async function handleSubmit() {
     if (!formBuildItem || !formCanSubmit) return;
     saving = true;
     error = '';
+    // Capture the destination the user saw at Save: every step below must
+    // agree on one collection even if the filter changes mid-write.
+    const destination = selectedCollectionId;
+    const pinWanted =
+      isTodoType && !isEdit && !!destination && $hiddenCollectionIds.has(destination);
+    const pinGeneration = $sessionPinGeneration;
     try {
       const id = isEdit ? (editItem?.id ?? crypto.randomUUID()) : crypto.randomUUID();
       const createdAt = isEdit
@@ -198,7 +264,8 @@
         : new Date().toISOString();
       const result = await formBuildItem({ id, createdAt, isEdit, editItem });
       if (!result) return;
-      const { item, fileData, thumbData, removePaths } = result;
+      const { fileData, thumbData, removePaths } = result;
+      const item = withTags(result.item, tags);
 
       // Preserve todo fields when editing non-todo types (converted items).
       // For actual todo types, the form's completed checkbox is the source
@@ -213,22 +280,73 @@
       //   undefined + ref         → Inbox (default; no flag, no collectionId)
       //   undefined + todo        → unfiled todo (no collectionId, no fake
       //                              collection/group written)
-      //   real id                 → assign via moveItemToCollection after storage
-      await storeItem(item, fileData, thumbData);
-      // Clean up files this edit orphaned (e.g. a previous thumbnail that the
-      // replacement image no longer produces). Best-effort; never blocks save.
-      if (removePaths) {
-        for (const path of removePaths) await removeFile(path);
-      }
-      if (selectedCollectionId && !isEdit) {
-        await moveItemToCollection(item.id, selectedCollectionId);
+      //   real id                 → stored pre-filed; moveItemToCollection
+      //                              then only registers it in itemIds (a
+      //                              second item write would race the
+      //                              first and could 412 — see the helper)
+      // The local `item` stays unfiled so the schedule fallback below cannot
+      // write a collection back that vanished during the store.
+      // A soft plan rides along on the first write (todos, new items only).
+      const planned =
+        pendingPlan && !isEdit && isTodoType ? applyPlan(item, pendingPlan) : item;
+      await storeItem(
+        destination && !isEdit && $collections[destination]
+          ? { ...planned, collectionId: destination }
+          : planned,
+        fileData,
+        thumbData,
+      );
+      // From here the item exists. A follow-up failure (filing, schedule)
+      // must NOT bounce back into the outer catch: that leaves the modal
+      // open, and pressing Save again re-runs the whole submit with a fresh
+      // crypto.randomUUID() — storing a duplicate. Report the partial
+      // failure and close; the item itself is safe.
+      try {
+        // Clean up files this edit orphaned (e.g. a previous thumbnail that
+        // the replacement image no longer produces).
+        if (removePaths) {
+          for (const path of removePaths) await removeFile(path);
+        }
+        if (destination && !isEdit) {
+          // A todo filed on purpose into a collection the Todos filter
+          // hides stays listed there for the session (same as the quick-add
+          // composer) instead of vanishing on Save. Pinned before the move
+          // so the row never blinks out; skipped if the pins were reset
+          // while the item was being stored (filter changed, Todos page
+          // left or re-entered) — the list is already on new terms, and a
+          // late pin must not leak into them.
+          if (pinWanted && $sessionPinGeneration === pinGeneration) {
+            keepTodoVisible(item.id);
+          }
+          await moveItemToCollection(item.id, destination);
+          // Feed the recency signal so the next capture defaults here and
+          // the picker's Suggested block stays honest.
+          recordCollectionUse(destination);
+        }
+        if (pendingSchedule && !isEdit) {
+          // Apply after the move so the stored item keeps its collectionId.
+          // Posts to the picked calendar best-effort — see applyPendingSchedule.
+          // Keep collectionId only if the move actually filed it: the
+          // collection may have been deleted mid-write, and the move then
+          // no-ops.
+          const filedInto =
+            destination && $collections[destination] ? destination : undefined;
+          await applyPendingSchedule(
+            filedInto ? { ...item, collectionId: filedInto } : item,
+            pendingSchedule,
+          );
+        }
+      } catch (postSaveError) {
+        console.error('Post-save step failed:', postSaveError);
+        showToast('Saved — but filing or scheduling failed. Open the item to finish up.');
       }
       // Fill blank bookmark fields (title, description, preview image) from
       // the page's metadata in the background. New items only — an edit is
       // the user deliberately setting fields, and the view card offers a
       // manual fetch for older bookmarks.
-      if (!isEdit && item.type === 'bookmark' && needsEnrichment(item)) {
-        void enrichBookmark(item).catch(() => {});
+      // A new link's article is kept too, after the preview.
+      if (!isEdit && item.type === 'bookmark') {
+        void fillNewBookmark(item, needsEnrichment(item));
       }
       onclose();
     } catch (e) {
@@ -259,6 +377,8 @@
       collectionPickerOpen = false;
       return;
     }
+    // The schedule sheet closes itself via its own Escape listener.
+    if (scheduleSheetOpen) return;
     onclose();
   }}
 />
@@ -268,7 +388,7 @@
 <div class="overlay" onclick={onclose}>
   <div
     class="modal"
-    class:modal-note={type === 'note'}
+    class:modal-note={type === 'note' || type === 'todo'}
     role="dialog"
     aria-modal="true"
     aria-labelledby="modal-title"
@@ -293,6 +413,8 @@
           {editItem}
           bind:canSubmit={formCanSubmit}
           bind:buildItem={formBuildItem}
+          bind:draftTitle
+          bind:draftUrl
         />
       {:else if type === 'note'}
         <NoteForm
@@ -300,6 +422,7 @@
           {prefillTitle}
           bind:canSubmit={formCanSubmit}
           bind:buildItem={formBuildItem}
+          bind:draftTitle
         />
       {:else if type === 'image'}
         <ImageForm
@@ -307,12 +430,14 @@
           {prefillFile}
           bind:canSubmit={formCanSubmit}
           bind:buildItem={formBuildItem}
+          bind:draftTitle
         />
       {:else if type === 'audio'}
         <AudioForm
           {editItem}
           bind:canSubmit={formCanSubmit}
           bind:buildItem={formBuildItem}
+          bind:draftTitle
         />
       {:else if type === 'document'}
         <DocumentForm
@@ -320,12 +445,14 @@
           {prefillFile}
           bind:canSubmit={formCanSubmit}
           bind:buildItem={formBuildItem}
+          bind:draftTitle
         />
       {:else if type === 'email'}
         <EmailForm
           {editItem}
           bind:canSubmit={formCanSubmit}
           bind:buildItem={formBuildItem}
+          bind:draftTitle
         />
       {:else if type === 'todo'}
         <TodoForm
@@ -333,108 +460,135 @@
           {prefillTitle}
           bind:canSubmit={formCanSubmit}
           bind:buildItem={formBuildItem}
+          bind:draftTitle
         />
       {/if}
 
+      <TagEditor
+        {tags}
+        onadd={(tag) => (tags = [...tags, tag])}
+        onremove={(tag) => (tags = tags.filter((t) => t !== tag))}
+      />
+
       {#if showCollectionPicker}
-        <div class="field">
-          <span>{isTodoType ? 'File in' : 'Collection'}</span>
-          <div class="dest-wrapper" bind:this={collectionPickerEl}>
+        <!-- Mirrors the card view's filing zone exactly: meta-strip location
+             row + full-width filing primary. A new item's location is
+             Inbox/Unfiled until saved, so the same language applies. -->
+        <div class="meta-strip">
+          <span class="meta-item">
+            <span
+              class="loc-dot"
+              style="background: {selectedLocation.color}"
+              aria-hidden="true"
+            ></span>
+            {#if selectedLocation.groupName}
+              <span class="meta-group" style="color: {selectedLocation.groupColor}"
+                >{selectedLocation.groupName}</span
+              >
+              <span aria-hidden="true">·</span>
+            {/if}
+            {selectedLocation.name}
+          </span>
+          {#if selectedCollectionId !== undefined}
             <button
               type="button"
-              class="dest-trigger"
-              bind:this={collectionPickerTriggerEl}
-              onclick={togglePicker}
-              aria-haspopup="listbox"
-              aria-expanded={collectionPickerOpen}
+              class="btn-reset"
+              onclick={() => selectCollection(undefined)}
             >
-              <span class="dest-label">{collectionLabel}</span>
               <svg
                 aria-hidden="true"
-                class="dest-chevron"
-                class:open={collectionPickerOpen}
                 width="12"
                 height="12"
                 viewBox="0 0 24 24"
                 fill="none"
                 stroke="currentColor"
-                stroke-width="2.5"
+                stroke-width="2"
                 stroke-linecap="round"
                 stroke-linejoin="round"
               >
-                <polyline points="6 9 12 15 18 9"></polyline>
+                <polyline points="1 4 1 10 7 10"></polyline>
+                <path d="M3.51 15a9 9 0 1 0 2.13-9.36L1 10"></path>
+              </svg>
+              {isTodoType ? 'Unfiled' : 'Inbox'}
+            </button>
+          {/if}
+        </div>
+        <button
+          type="button"
+          class="btn-file"
+          onclick={() => (collectionPickerOpen = true)}
+          aria-haspopup="dialog"
+          aria-expanded={collectionPickerOpen}
+        >
+          <svg
+            aria-hidden="true"
+            width="16"
+            height="16"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="2"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+          >
+            <path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"
+            ></path>
+          </svg>
+          {selectedCollectionId ? 'Move to collection…' : 'File into collection…'}
+        </button>
+      {/if}
+
+      {#if !isEdit}
+        <!-- Capture-time schedule: optional, one chip. Untouched it does
+             nothing — scheduling never adds friction to plain capture. -->
+        <div class="schedule-row">
+          <button
+            type="button"
+            class="btn-when"
+            class:has-time={!!pendingSchedule || (!!pendingPlan && isTodoType)}
+            aria-label={pendingSchedule
+              ? `Scheduled ${whenLabel} — change time`
+              : pendingPlan && isTodoType
+                ? `Planned for ${whenLabel} — change`
+                : 'Set a time'}
+            aria-haspopup="dialog"
+            aria-expanded={scheduleSheetOpen}
+            onclick={() => (scheduleSheetOpen = true)}
+          >
+            <svg
+              aria-hidden="true"
+              width="13"
+              height="13"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="2"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+            >
+              <rect x="3" y="4" width="18" height="18" rx="2"></rect>
+              <line x1="16" y1="2" x2="16" y2="6"></line>
+              <line x1="8" y1="2" x2="8" y2="6"></line>
+              <line x1="3" y1="10" x2="21" y2="10"></line>
+            </svg>
+            {whenLabel}
+          </button>
+          {#if pendingSchedule || (pendingPlan && isTodoType)}
+            <button
+              type="button"
+              class="btn-when-clear"
+              aria-label={pendingSchedule ? 'Clear time' : 'Clear plan'}
+              onclick={() => {
+                pendingSchedule = null;
+                pendingPlan = null;
+              }}
+            >
+              <svg aria-hidden="true" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <line x1="18" y1="6" x2="6" y2="18"></line>
+                <line x1="6" y1="6" x2="18" y2="18"></line>
               </svg>
             </button>
-            {#if collectionPickerOpen}
-              <div
-                class="dest-menu"
-                role="listbox"
-                aria-label="Destination"
-                style={pickerMenuStyle}
-              >
-                <!--
-                  Default non-collection destination. For refs this is Inbox;
-                  for todos this is unfiled so they can be organized later.
-                -->
-                {#if isTodoType}
-                  <button
-                    type="button"
-                    class="dest-item"
-                    class:selected={selectedCollectionId === undefined}
-                    onclick={() => selectCollection(undefined)}
-                  >
-                    <span
-                      class="dest-dot"
-                      style="background: #9ca3af"
-                      aria-hidden="true"
-                    ></span>
-                    Unfiled
-                  </button>
-                {:else if !isTodoType}
-                  <button
-                    type="button"
-                    class="dest-item"
-                    class:selected={selectedCollectionId === undefined}
-                    onclick={() => selectCollection(undefined)}
-                  >
-                    <span class="dest-dot inbox" aria-hidden="true"></span>
-                    {noCollectionLabel}
-                  </button>
-                {/if}
-                {#each $sortedGroups as group (group.id)}
-                  {@const cols = $groupCollections[group.id] ?? []}
-                  {#if cols.length > 0}
-                    <div
-                      class="dest-group-label"
-                      style="--group-color: {group.color || 'var(--accent)'}"
-                    >
-                      <span
-                        class="dest-dot"
-                        style="background: var(--group-color)"
-                        aria-hidden="true"
-                      ></span>
-                      {group.name}
-                    </div>
-                    {#each cols as col (col.id)}
-                      <button
-                        type="button"
-                        class="dest-item nested"
-                        class:selected={selectedCollectionId === col.id}
-                        onclick={() => selectCollection(col.id)}
-                      >
-                        <span
-                          class="dest-dot"
-                          style="background: {col.color || 'var(--accent)'}"
-                          aria-hidden="true"
-                        ></span>
-                        {col.name}
-                      </button>
-                    {/each}
-                  {/if}
-                {/each}
-              </div>
-            {/if}
-          </div>
+          {/if}
         </div>
       {/if}
 
@@ -480,6 +634,27 @@
         </button>
       </div>
     </div>
+
+    {#if collectionPickerOpen}
+      <CollectionPicker
+        item={pickerSubject}
+        mode={isTodoType ? 'todo' : 'move'}
+        hiddenCollectionIds={isTodoType ? $hiddenCollectionIds : undefined}
+        onpick={selectCollection}
+        onclose={() => (collectionPickerOpen = false)}
+      />
+    {/if}
+
+    {#if scheduleSheetOpen}
+      <ScheduleSheet
+        subject={{ title: draftTitle, isTodo: isTodoType }}
+        initial={pendingSchedule}
+        initialPlan={pendingPlan}
+        onpick={handleSchedulePick}
+        onplanpick={handlePlanPick}
+        onclose={() => (scheduleSheetOpen = false)}
+      />
+    {/if}
   </div>
 </div>
 
@@ -604,7 +779,7 @@
      reflect a programmatically-set file). */
   .form :global(.picked) {
     font-size: 0.82rem;
-    color: var(--accent);
+    color: var(--accent-text);
     font-weight: 500;
     word-break: break-all;
   }
@@ -666,7 +841,7 @@
   }
 
   .form :global(.error) {
-    color: #ef4444;
+    color: var(--danger-text);
     font-size: 0.8rem;
     margin: 0;
   }
@@ -728,12 +903,12 @@
 
   .form :global(.rec-start) {
     border-color: var(--accent);
-    color: var(--accent);
+    color: var(--accent-text);
   }
 
   .form :global(.rec-stop) {
-    border-color: #ef4444;
-    color: #ef4444;
+    border-color: var(--danger-text);
+    color: var(--danger-text);
   }
 
   .form :global(.rec-discard) {
@@ -789,7 +964,7 @@
   }
 
   .form :global(.tab.active) {
-    color: var(--accent);
+    color: var(--accent-text);
     border-color: var(--accent);
   }
 
@@ -849,7 +1024,7 @@
     color: var(--text-muted);
   }
   .form :global(.markdown-body a) {
-    color: var(--accent);
+    color: var(--accent-text);
     text-decoration: none;
   }
   .form :global(.markdown-body a:hover) {
@@ -899,7 +1074,7 @@
     margin-right: auto;
     background: none;
     border: 1px solid var(--border);
-    color: var(--danger, #ef4444);
+    color: var(--danger-text);
     padding: 0.45rem 0.75rem;
     border-radius: var(--radius-sm);
     font-size: 0.8rem;
@@ -912,7 +1087,7 @@
 
   .btn-delete-item:hover {
     background: color-mix(in srgb, var(--danger) 10%, transparent 90%);
-    border-color: var(--danger, #ef4444);
+    border-color: var(--danger-text);
   }
 
   .btn-delete-item:disabled {
@@ -955,121 +1130,133 @@
     cursor: default;
   }
 
-  .dest-wrapper {
-    position: relative;
-  }
-
-  .dest-trigger {
-    display: inline-flex;
+  /* Filing zone — same visual language as ViewCardModal's meta strip +
+     filing primary, so filing looks identical whether the item exists yet
+     or not. */
+  .meta-strip {
+    display: flex;
+    flex-wrap: wrap;
     align-items: center;
     justify-content: space-between;
-    gap: 0.5rem;
-    width: 100%;
-    background: var(--bg);
-    border: 1px solid var(--border);
-    border-radius: var(--radius-sm);
-    padding: 0.5rem 0.75rem;
-    color: var(--text);
-    font-size: 0.85rem;
-    font-family: inherit;
-    cursor: pointer;
-    transition: border-color 0.15s;
-    white-space: nowrap;
+    gap: 0.9rem;
+    margin-top: 0.25rem;
+    padding-top: 0.75rem;
+    border-top: 1px solid var(--border);
+    font-size: 0.78rem;
+    color: var(--text-muted);
   }
 
-  .dest-trigger:hover {
-    border-color: var(--accent);
-  }
-
-  .dest-label {
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-    font-size: 0.85rem;
-    color: var(--text);
-    font-weight: 400;
-  }
-
-  .dest-chevron {
-    transition: transform 150ms;
-    flex-shrink: 0;
-    opacity: 0.7;
-  }
-
-  .dest-chevron.open {
-    transform: rotate(180deg);
-  }
-
-  /*
-   * Fixed positioning (set dynamically via inline style) lets the menu
-   * escape the modal's clipping contexts — the note modal sets
-   * `overflow: hidden` on the form, and the modal frame's rounded corners
-   * visually clip dropdowns that extend past the modal edge. A higher
-   * z-index than the overlay (200) keeps the menu on top of the modal.
-   */
-  .dest-menu {
-    position: fixed;
-    z-index: 250;
-    background: var(--surface);
-    border: 1px solid var(--border);
-    border-radius: var(--radius);
-    box-shadow: 0 4px 12px rgba(0, 0, 0, 0.18);
-    padding: 0.3rem;
-    overflow-y: auto;
-  }
-
-  .dest-item {
-    display: flex;
+  /* One-click escape from the remembered destination. */
+  .btn-reset {
+    display: inline-flex;
     align-items: center;
-    gap: 0.5rem;
-    width: 100%;
+    gap: 0.3rem;
     background: none;
     border: none;
-    padding: 0.4rem 0.55rem;
-    border-radius: var(--radius-sm);
-    color: var(--text);
-    font-size: 0.85rem;
+    color: var(--text-muted);
+    font-size: 0.75rem;
     font-family: inherit;
+    padding: 0.15rem 0.4rem;
+    border-radius: var(--radius-sm);
     cursor: pointer;
-    text-align: left;
-    transition: background 0.12s;
+    transition: color 0.15s, background 0.15s;
   }
 
-  .dest-item:hover {
-    background: var(--bg);
+  .btn-reset:hover {
+    color: var(--text);
+    background: var(--surface-tint);
   }
 
-  .dest-item.selected {
-    background: color-mix(in srgb, var(--accent) 14%, var(--surface) 86%);
-    color: var(--accent);
-    font-weight: 600;
-  }
-
-  .dest-item.nested {
-    padding-left: 1.5rem;
-  }
-
-  .dest-group-label {
+  .meta-item {
     display: flex;
     align-items: center;
-    gap: 0.4rem;
-    padding: 0.45rem 0.55rem 0.2rem;
-    color: var(--text-muted);
-    font-size: 0.7rem;
-    font-weight: 600;
-    text-transform: uppercase;
-    letter-spacing: 0.04em;
+    gap: 0.35rem;
   }
 
-  .dest-dot {
-    width: 8px;
-    height: 8px;
+  .loc-dot {
+    width: 9px;
+    height: 9px;
     border-radius: 50%;
     flex-shrink: 0;
-    background: var(--accent);
   }
 
-  .dest-dot.inbox {
+  .meta-group {
+    font-weight: 600;
+  }
+
+  /* Capture-time schedule chip row, under the filing zone. */
+  .schedule-row {
+    display: flex;
+    align-items: center;
+    gap: 0.35rem;
+    margin-top: 0.6rem;
+  }
+
+  .btn-when {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.4rem;
+    border: 1px solid var(--border);
+    border-radius: 999px;
+    background: none;
+    color: var(--text-muted);
+    padding: 0.28rem 0.75rem;
+    font-size: 0.78rem;
+    font-family: inherit;
+    cursor: pointer;
+    transition: border-color 0.15s, color 0.15s, background 0.15s;
+  }
+
+  .btn-when:hover {
+    border-color: var(--accent);
+    color: var(--text);
+  }
+
+  .btn-when.has-time {
+    border-color: var(--accent-subtle-strong);
+    background: var(--accent-subtler);
+    color: var(--accent-text);
+  }
+
+  .btn-when-clear {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 24px;
+    height: 24px;
+    border: none;
+    border-radius: 50%;
+    background: none;
+    color: var(--text-muted);
+    cursor: pointer;
+    transition: color 0.15s, background 0.15s;
+  }
+
+  .btn-when-clear:hover {
+    color: var(--danger-text);
+    background: color-mix(in srgb, var(--danger) 10%, transparent);
+  }
+
+  .btn-file {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 0.45rem;
+    width: 100%;
+    margin-top: 0.85rem;
     background: var(--accent);
+    border: none;
+    color: white;
+    padding: 0.6rem 1rem;
+    border-radius: var(--radius-sm);
+    font-size: 0.9rem;
+    font-weight: 600;
+    font-family: inherit;
+    cursor: pointer;
+    transition: opacity 0.15s;
+  }
+
+  .btn-file:hover {
+    opacity: 0.9;
   }
 </style>

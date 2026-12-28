@@ -1,7 +1,7 @@
 <script lang="ts">
   import type { Snippet } from 'svelte';
   import { PRESET_COLORS } from '../lib/constants';
-  import { autofocus } from '../lib/actions';
+  import { autofocus, portal } from '../lib/actions';
 
   let {
     entityName,
@@ -17,9 +17,14 @@
     onclose,
     onsubmit: handleFormSubmit,
     ondelete = undefined,
+    onarchive = undefined,
     extraFields = undefined,
     canSubmit = true,
+    submitHint = '',
+    concealed = false,
   }: {
+    /** Hidden while a sheet opened from this form sits on top of it. */
+    concealed?: boolean;
     entityName: string;
     title?: string;
     isEdit?: boolean;
@@ -33,6 +38,7 @@
     onclose: () => void;
     onsubmit: () => void;
     ondelete?: () => void;
+    onarchive?: () => void;
     /** Optional extra fields rendered between description and color palette.
         Consumers use this to inject entity-specific controls (e.g. the
         Collection form's group picker) without subclassing the whole modal. */
@@ -42,6 +48,10 @@
         base check and the consumer's gate pass. Defaults to `true` so
         forms without extra fields behave as before. */
     canSubmit?: boolean;
+    /** Why the consumer's gate is closed, shown beside the disabled submit
+        button so a greyed-out Create is never a dead end. Rendered
+        whenever `canSubmit` is false. */
+    submitHint?: string;
   } = $props();
 
   const submitDisabled = $derived(!name.trim() || !canSubmit);
@@ -70,7 +80,7 @@
 
 <!-- svelte-ignore a11y_click_events_have_key_events -->
 <!-- svelte-ignore a11y_no_static_element_interactions -->
-<div class="overlay" onclick={onclose}>
+<div class="overlay" use:portal onclick={onclose} style:visibility={concealed ? 'hidden' : undefined}>
   <div class="modal" role="dialog" aria-modal="true" style="max-width: {maxWidth}" onclick={(e) => e.stopPropagation()}>
     <h2>{displayTitle}</h2>
 
@@ -108,18 +118,27 @@
       </fieldset>
 
       <div class="actions">
+        {#if isEdit && onarchive && !confirmingDelete}
+          <button type="button" class="btn-archive" onclick={onarchive}>Archive</button>
+        {/if}
         {#if isEdit && ondelete}
           {#if confirmingDelete}
-            <span class="delete-confirm-text">Delete this {entityName.toLowerCase()}?</span>
+            <span class="delete-confirm-text">Delete this {entityName.toLowerCase()} permanently?</span>
             <button type="button" class="btn-delete-confirm" onclick={ondelete}>Delete</button>
             <button type="button" class="btn-cancel" onclick={() => confirmingDelete = false}>Cancel</button>
           {:else}
             <button type="button" class="btn-delete" onclick={() => confirmingDelete = true}>Delete</button>
             <div class="actions-spacer"></div>
+            {#if submitHint && !canSubmit}
+              <span class="submit-hint" role="status">{submitHint}</span>
+            {/if}
             <button type="button" class="btn-cancel" onclick={onclose}>Cancel</button>
             <button type="submit" class="btn-save" disabled={submitDisabled}>Save</button>
           {/if}
         {:else}
+          {#if submitHint && !canSubmit}
+            <span class="submit-hint" role="status">{submitHint}</span>
+          {/if}
           <button type="button" class="btn-cancel" onclick={onclose}>Cancel</button>
           <button type="submit" class="btn-save" disabled={submitDisabled}>
             {isEdit ? 'Save' : 'Create'}
@@ -254,6 +273,22 @@
     cursor: pointer;
   }
 
+  .btn-archive {
+    background: none;
+    border: 1px solid var(--border);
+    color: var(--text-muted);
+    padding: 0.45rem 1rem;
+    border-radius: var(--radius-sm);
+    font-size: 0.85rem;
+    cursor: pointer;
+    margin-right: auto;
+  }
+
+  .btn-archive:hover {
+    color: var(--text);
+    border-color: var(--text-muted);
+  }
+
   .btn-cancel:hover {
     border-color: var(--text-muted);
   }
@@ -318,5 +353,12 @@
 
   .actions-spacer {
     flex: 1;
+  }
+
+  .submit-hint {
+    flex: 1;
+    align-self: center;
+    font-size: 0.8rem;
+    color: var(--text-muted);
   }
 </style>

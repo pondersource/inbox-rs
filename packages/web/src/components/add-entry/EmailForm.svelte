@@ -3,18 +3,27 @@
   import { autofocus } from '../../lib/actions';
   import type { BuildItemFn } from '../../lib/add-entry-modal';
   import { buildEmailItem } from '../../lib/build-item';
+  import MarkdownContentField from './MarkdownContentField.svelte';
 
   let {
     editItem,
     canSubmit = $bindable(false),
+    draftTitle = $bindable(''),
     buildItem = $bindable(),
   }: {
     editItem?: InboxItem;
     canSubmit?: boolean;
+    draftTitle?: string;
     buildItem?: BuildItemFn;
   } = $props();
 
   let title = $state(editItem?.title ?? '');
+
+  // Mirror the draft title up to the shell so the filing picker can
+  // surface name-match suggestions for the not-yet-saved item.
+  $effect(() => {
+    draftTitle = title;
+  });
   let body = $state(editItem && 'body' in editItem ? (editItem.body ?? '') : '');
   let from = $state(editItem && 'from' in editItem ? (editItem.from ?? '') : '');
   let notes = $state(editItem && 'notes' in editItem ? (editItem.notes ?? '') : '');
@@ -43,10 +52,7 @@
   <span>From</span>
   <input type="text" bind:value={from} placeholder="Sender" />
 </label>
-<label class="field">
-  <span>Body *</span>
-  <textarea bind:value={body} rows="6" placeholder="Email body..."></textarea>
-</label>
+<MarkdownContentField bind:value={body} label="Body *" placeholder="Email body..." linkPreviews={false} />
 <label class="field">
   <span>Notes</span>
   <textarea bind:value={notes} rows="2" placeholder="Optional notes..."

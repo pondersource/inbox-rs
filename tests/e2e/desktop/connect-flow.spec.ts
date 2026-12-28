@@ -1,14 +1,14 @@
 /**
  * Connect / disconnect against the local Armadietto.
  *
- * The connect widget lives inside `UserMenu.svelte`. We type the address
- * into the form, submit, and let `remotestoragejs` redirect through
+ * The connect widget lives in the Account section of settings. We type the
+ * address into the form, submit, and let `remotestoragejs` redirect through
  * Armadietto's Allow page. The test user already exists (signup happens
  * in the worker fixture) so the OAuth screen needs only the password.
  */
 
 import { expect, test } from '../helpers/fixtures';
-import { attachConsoleCapture } from '../helpers/pwa';
+import { attachConsoleCapture, submitStorageAddress } from '../helpers/pwa';
 
 test('full connect round-trip via OAuth', async ({
   page,
@@ -22,17 +22,13 @@ test('full connect round-trip via OAuth', async ({
   await page.goto(webOrigin);
   await page.waitForLoadState('networkidle');
 
-  // Open the user menu (header right). It's labelled by aria-label, not
-  // visible text, when disconnected.
+  // Open settings from the avatar, then expand the Account tile.
   await page.getByRole('button', { name: 'User menu — disconnected' }).click();
+  await page.getByRole('button', { name: /^Account — Not connected/ }).click();
 
   // Type the RS address and submit. The form's submit button reads
   // "Connect" until in-flight, then "Connecting…".
-  await page.locator('.rs-choose-rs').click();
-  await page.locator('[name=rs-user-address]').fill(rsUser.address);
-  // `exact: true` so we don't accidentally select the User-menu trigger
-  // button, whose accessible name contains the substring "Connect".
-  await page.getByRole('button', { name: 'Connect', exact: true }).click();
+  await submitStorageAddress(page, rsUser.address);
 
   // remotestoragejs navigates to Armadietto's /oauth/<user> page. Wait
   // for the URL to flip to localhost:8000 so we know the redirect fired.
@@ -52,20 +48,30 @@ test('full connect round-trip via OAuth', async ({
   // aria-label is in place. Use the aria-label as the assertion target since
   // the avatar text is the user's initials and not stable across runs.
   await expect(
-    page.getByRole('button', { name: 'Connect to your remoteStorage' }),
+    page.getByRole('main').getByRole('button', { name: 'Connect storage' }),
   ).toHaveCount(0);
   await expect(
     page.getByRole('button', { name: 'User menu — connected' }),
   ).toBeVisible();
+
+  // A fresh connect is confirmed once; resuming the session on reload isn't.
+  const toast = page.getByText(`Connected as ${rsUser.address}`);
+  await expect(toast).toBeVisible();
+  await page.reload();
+  await page.waitForLoadState('networkidle');
+  await expect(
+    page.getByRole('button', { name: 'User menu — connected' }),
+  ).toBeVisible();
+  await expect(toast).toHaveCount(0);
 });
 
 test('disconnect returns to empty state', async ({
   connectedPage,
   webOrigin,
 }) => {
-  // Once connected, the menu shows a Disconnect entry. Clicking it must
+  // Once connected, the Account section shows Disconnect. Clicking it must
   // reset the UI to the disconnected empty state — InboxGrid's
-  // "Connect to your remoteStorage" CTA is the marker.
+  // "Connect storage" CTA is the marker.
   await connectedPage.goto(webOrigin);
   await connectedPage.waitForLoadState('networkidle');
 
@@ -77,12 +83,15 @@ test('disconnect returns to empty state', async ({
     .getByRole('button', { name: 'User menu — connected' })
     .click();
   await connectedPage
+    .getByRole('button', { name: /^Account — (Connected|Syncing…)/ })
+    .click();
+  await connectedPage
     .getByRole('button', { name: 'Disconnect', exact: true })
     .click();
 
   await expect(
-    connectedPage.getByRole('button', {
-      name: 'Connect to your remoteStorage',
-    }),
+    connectedPage
+      .getByRole('main')
+      .getByRole('button', { name: 'Connect storage' }),
   ).toBeVisible();
 });

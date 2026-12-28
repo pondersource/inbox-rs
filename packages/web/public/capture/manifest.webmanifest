@@ -5,8 +5,8 @@
   "start_url": "/capture/",
   "scope": "/capture/",
   "display": "standalone",
-  "background_color": "#f2f1ee",
-  "theme_color": "#f2f1ee",
+  "background_color": "#f6efdc",
+  "theme_color": "#f6efdc",
   "icons": [
     {
       "src": "/favicon-32.png",
@@ -40,11 +40,26 @@
   ],
   "share_target": {
     "action": "/capture/",
-    "method": "GET",
+    "method": "POST",
+    "enctype": "multipart/form-data",
     "params": {
       "title": "title",
       "text": "text",
-      "url": "url"
+      "url": "url",
+      "files": [
+        {
+          "name": "files",
+          "accept": ["text/calendar", ".ics", "image/*"]
+        }
+      ]
     }
-  }
+  },
+  "file_handlers": [
+    {
+      "action": "/capture/",
+      "accept": {
+        "text/calendar": [".ics"]
+      }
+    }
+  ]
 }

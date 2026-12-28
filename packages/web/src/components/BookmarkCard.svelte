@@ -1,7 +1,8 @@
 <script lang="ts">
   import { inview } from '../lib/actions';
   import type { BookmarkItem } from '@inbox-rs/rs-module';
-  import { blobUrls, connected, loadFileBlobUrl } from '../lib/stores';
+  import { bookmarkImageSrc } from '../lib/item-utils';
+  import { blobLoadFailures, blobUrls, connected, loadFileBlobUrl } from '../lib/stores';
   import Lightbox from './Lightbox.svelte';
 
   let { item }: { item: BookmarkItem } = $props();
@@ -9,9 +10,15 @@
   // Fetch bytes only once the card approaches the viewport.
   let entered = $state(false);
 
-  const imageSrc = $derived(
-    (item.filePath ? ($blobUrls[item.filePath] || null) : null) || item.ogImage || null
-  );
+  // The image that failed to load, if any. Remembered by source rather than
+  // by hiding the element: the card outlives its image (a refreshed preview
+  // swaps it), and a hidden element would swallow the replacement too.
+  let failedSrc = $state('');
+
+  const imageSrc = $derived.by(() => {
+    const src = bookmarkImageSrc(item, $blobUrls, $blobLoadFailures);
+    return src === failedSrc ? null : src;
+  });
 
   // Load from the remote when connected, otherwise the local cache, so
   // offline-captured files still render. Pass mimeType so the blob is tagged
@@ -41,7 +48,7 @@
         alt=""
         loading="lazy"
         decoding="async"
-        onerror={(e) => (e.currentTarget as HTMLImageElement).style.display = 'none'}
+        onerror={() => (failedSrc = imageSrc ?? '')}
       />
     </div>
   {/if}
@@ -86,7 +93,7 @@
   }
 
   .title a:hover {
-    color: var(--accent);
+    color: var(--accent-text);
   }
 
   .title :global(.link-icon) {
@@ -98,5 +105,8 @@
 
   .title a:hover :global(.link-icon) {
     opacity: 1;
+  }
+  @media (max-width: 600px) {
+    .og-image { max-height: 140px; }
   }
 </style>

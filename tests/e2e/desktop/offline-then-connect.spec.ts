@@ -23,7 +23,11 @@
 
 import { putInboxItem } from '../helpers/armadietto';
 import { expect, test } from '../helpers/fixtures';
-import { seedRsSession } from '../helpers/pwa';
+import {
+  seedRsSession,
+  submitStorageAddress,
+  waitForServiceWorkerController,
+} from '../helpers/pwa';
 
 test('offline → online → connect with a brand-new account', async ({
   page,
@@ -36,31 +40,36 @@ test('offline → online → connect with a brand-new account', async ({
   await page.waitForLoadState('networkidle');
 
   // Disconnected at first paint, then we yank the network. The
-  // "Connect to your remoteStorage" CTA in InboxGrid is the unambiguous
+  // "Connect storage" CTA in InboxGrid is the unambiguous
   // disconnected-empty-state marker.
   await expect(
-    page.getByRole('button', { name: 'Connect to your remoteStorage' }),
+    page.getByRole('main').getByRole('button', { name: 'Connect storage' }),
   ).toBeVisible();
+  // networkidle ignores the worker's precache fetches; go offline too early
+  // and the lazy Collections chunk is never cached.
+  await waitForServiceWorkerController(page);
   await page.context().setOffline(true);
 
   // Disconnected UI must keep working with no network — the empty state
   // is fully static and hash routing doesn't hit the wire.
   await expect(
-    page.getByRole('button', { name: 'Connect to your remoteStorage' }),
+    page.getByRole('main').getByRole('button', { name: 'Connect storage' }),
   ).toBeVisible();
   await page.getByRole('button', { name: 'Collections' }).first().click();
   await expect(
     page.getByRole('button', { name: 'Collections' }).first(),
   ).toHaveAttribute('aria-current', 'page');
-  await page.getByRole('button', { name: 'Inbox' }).first().click();
+  await page
+    .getByRole('button', { name: 'Inbox', exact: true })
+    .first()
+    .click();
 
   // Network's back. Drive the real OAuth flow (mirrors connect-flow.spec.ts)
   // so we cover the connect transition under post-offline conditions.
   await page.context().setOffline(false);
   await page.getByRole('button', { name: 'User menu — disconnected' }).click();
-  await page.locator('.rs-choose-rs').click();
-  await page.locator('[name=rs-user-address]').fill(freshRsUser.address);
-  await page.getByRole('button', { name: 'Connect', exact: true }).click();
+  await page.getByRole('button', { name: /^Account — Not connected/ }).click();
+  await submitStorageAddress(page, freshRsUser.address);
 
   await page.waitForURL(/^http:\/\/localhost:8000\/oauth\//, {
     timeout: 10_000,
@@ -76,7 +85,7 @@ test('offline → online → connect with a brand-new account', async ({
     page.getByRole('button', { name: 'User menu — connected' }),
   ).toBeVisible();
   await expect(
-    page.getByRole('button', { name: 'Connect to your remoteStorage' }),
+    page.getByRole('main').getByRole('button', { name: 'Connect storage' }),
   ).toHaveCount(0);
 });
 
@@ -107,8 +116,9 @@ test('offline → online → connect with an existing account that has data', as
 
   // Disconnected first, then drop the network.
   await expect(
-    page.getByRole('button', { name: 'Connect to your remoteStorage' }),
+    page.getByRole('main').getByRole('button', { name: 'Connect storage' }),
   ).toBeVisible();
+  await waitForServiceWorkerController(page);
   await context.setOffline(true);
 
   // Hash navigation must keep working offline.
@@ -116,7 +126,10 @@ test('offline → online → connect with an existing account that has data', as
   await expect(
     page.getByRole('button', { name: 'Collections' }).first(),
   ).toHaveAttribute('aria-current', 'page');
-  await page.getByRole('button', { name: 'Inbox' }).first().click();
+  await page
+    .getByRole('button', { name: 'Inbox', exact: true })
+    .first()
+    .click();
 
   // Network returns. Seed the auth state and reload — the seed only
   // takes effect on the next navigation because `addInitScript` runs

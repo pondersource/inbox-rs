@@ -7,15 +7,20 @@ const mockInbox = vi.hoisted(() => ({
   getAll: vi.fn().mockResolvedValue({}),
   getAllCollections: vi.fn().mockResolvedValue({}),
   getAllGroups: vi.fn().mockResolvedValue({}),
+  getAllColumnSets: vi.fn().mockResolvedValue({}),
   getConfig: vi.fn().mockResolvedValue({}),
   getUserSettings: vi.fn().mockResolvedValue({}),
   getFile: vi.fn().mockResolvedValue(undefined),
+  getTextFile: vi.fn().mockResolvedValue(undefined),
+  storeFile: vi.fn().mockResolvedValue(undefined),
   store: vi.fn().mockResolvedValue(undefined),
   remove: vi.fn().mockResolvedValue(undefined),
   storeCollection: vi.fn().mockResolvedValue(undefined),
   removeCollection: vi.fn().mockResolvedValue(undefined),
   storeGroup: vi.fn().mockResolvedValue(undefined),
   removeGroup: vi.fn().mockResolvedValue(undefined),
+  storeColumnSet: vi.fn().mockResolvedValue(undefined),
+  removeColumnSet: vi.fn().mockResolvedValue(undefined),
   setConfig: vi.fn().mockResolvedValue(undefined),
   setUserSettings: vi.fn().mockResolvedValue(undefined),
   onChange: vi.fn(),
@@ -275,7 +280,10 @@ describe('importFromZipBytes', () => {
       manifest.collections.c1,
     );
     expect(mockInbox.store).toHaveBeenCalledWith(manifest.items.n1, undefined);
-    expect(mockInbox.setConfig).toHaveBeenCalledWith(manifest.appConfig);
+    expect(mockInbox.setConfig).toHaveBeenCalledWith({
+      ...manifest.appConfig,
+      columnSetsMoved: true,
+    });
     expect(mockInbox.setUserSettings).toHaveBeenCalledWith(
       manifest.userSettings,
     );
@@ -410,8 +418,37 @@ describe('importFromZipBytes', () => {
 
     await importFromZipBytes(new Uint8Array([1, 2, 3]));
 
-    expect(mockInbox.setConfig).toHaveBeenCalledWith({});
+    expect(mockInbox.setConfig).toHaveBeenCalledWith({
+      columnSetsMoved: true,
+    });
     expect(mockInbox.setUserSettings).toHaveBeenCalledWith({});
+  });
+
+  it.each([
+    ['before boards had their own documents', undefined],
+    ['before this device moved them', {}],
+  ])('restores boards from a backup made %s', async (_when, boards) => {
+    const board = { id: 's1', name: 'Movies', columns: [], createdAt: '' };
+    const manifest: ExportManifest = {
+      version: 1,
+      exportedAt: '2026-01-01T00:00:00.000Z',
+      items: {},
+      collections: {},
+      groups: {},
+      boards,
+      appConfig: { columnSets: [board] },
+      userSettings: {},
+      files: {},
+    };
+    mockUnzipSync.mockReturnValue(makeUnzipResult(manifest));
+
+    await importFromZipBytes(new Uint8Array([1, 2, 3]));
+
+    expect(mockInbox.storeColumnSet).toHaveBeenCalledWith(board);
+    expect(mockInbox.setConfig).toHaveBeenCalledWith({
+      columnSets: [board],
+      columnSetsMoved: true,
+    });
   });
 });
 
@@ -507,7 +544,10 @@ describe('round-trip', () => {
     expect(imgCall?.[1]).toBeInstanceOf(ArrayBuffer);
     expect(Array.from(new Uint8Array(imgCall?.[1]))).toEqual([1, 2, 3, 4, 5]);
 
-    expect(mockInbox.setConfig).toHaveBeenCalledWith(testConfig);
+    expect(mockInbox.setConfig).toHaveBeenCalledWith({
+      ...testConfig,
+      columnSetsMoved: true,
+    });
     expect(mockInbox.setUserSettings).toHaveBeenCalledWith(testSettings);
 
     // Verify stores were reloaded
@@ -516,5 +556,108 @@ describe('round-trip', () => {
     expect(get(groups)).toEqual(testGroups);
     expect(get(appConfig)).toEqual(testConfig);
     expect(get(userSettings)).toEqual(testSettings);
+  });
+});
+
+describe('saved article copies', () => {
+  const ARTICLE = '# A post\n\nCafé — “quoted” text, 日本語.';
+  const bookmark: InboxItem = {
+    id: 'bm1',
+    type: 'bookmark',
+    title: 'A post',
+    url: 'https://example.com/a-post',
+    articlePath: 'files/bm1.article.md',
+    articleWords: 7,
+    articleSavedAt: '2026-12-01T00:00:00.000Z',
+    createdAt: '2026-12-01T00:00:00.000Z',
+  };
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    mockZipSync.mockReturnValue(new Uint8Array([1]));
+    mockInbox.getAll.mockResolvedValue({ bm1: bookmark });
+    mockInbox.getAllCollections.mockResolvedValue({});
+    mockInbox.getAllGroups.mockResolvedValue({});
+    mockInbox.getConfig.mockResolvedValue({});
+    mockInbox.getUserSettings.mockResolvedValue({});
+  });
+
+  it('exports the article text beside the bookmark that points at it', async () => {
+    mockInbox.getTextFile.mockResolvedValue(ARTICLE);
+
+    await exportToZipBytes();
+
+    expect(mockInbox.getTextFile).toHaveBeenCalledWith('files/bm1.article.md');
+    const zipInput = mockZipSync.mock.calls[0][0];
+    expect(decoder.decode(zipInput['files/files/bm1.article.md'])).toBe(
+      ARTICLE,
+    );
+    const manifest: ExportManifest = JSON.parse(
+      decoder.decode(zipInput['manifest.json']),
+    );
+    expect(manifest.files['files/bm1.article.md']).toEqual({
+      mimeType: 'text/markdown',
+    });
+  });
+
+  it('refuses to write a backup that would silently lack an article', async () => {
+    mockInbox.getTextFile.mockResolvedValue(undefined);
+    await expect(exportToZipBytes()).rejects.toThrow('could not be retrieved');
+  });
+
+  it('restores the article file before the bookmark', async () => {
+    const manifest: ExportManifest = {
+      version: 1,
+      exportedAt: '2026-12-02T00:00:00.000Z',
+      items: { bm1: bookmark },
+      collections: {},
+      groups: {},
+      appConfig: {},
+      userSettings: {},
+      files: { 'files/bm1.article.md': { mimeType: 'text/markdown' } },
+    };
+    mockUnzipSync.mockReturnValue({
+      'manifest.json': encoder.encode(JSON.stringify(manifest)),
+      'files/files/bm1.article.md': encoder.encode(ARTICLE),
+    });
+    mockInbox.getAll.mockResolvedValue({});
+
+    await importFromZipBytes(new Uint8Array([1]));
+
+    expect(mockInbox.storeFile).toHaveBeenCalledTimes(1);
+    const [path, mimeType, data] = mockInbox.storeFile.mock.calls[0];
+    expect(path).toBe('files/bm1.article.md');
+    expect(mimeType).toBe('text/markdown');
+    expect(decoder.decode(data)).toBe(ARTICLE);
+    expect(mockInbox.storeFile.mock.invocationCallOrder[0]).toBeLessThan(
+      mockInbox.store.mock.invocationCallOrder[0],
+    );
+    expect(mockInbox.store).toHaveBeenCalledWith(bookmark, undefined);
+  });
+
+  it('restores a plain bookmark when the archive lacks its article file', async () => {
+    const manifest: ExportManifest = {
+      version: 1,
+      exportedAt: '2026-12-02T00:00:00.000Z',
+      items: { bm1: bookmark },
+      collections: {},
+      groups: {},
+      appConfig: {},
+      userSettings: {},
+      files: {},
+    };
+    mockUnzipSync.mockReturnValue({
+      'manifest.json': encoder.encode(JSON.stringify(manifest)),
+    });
+    mockInbox.getAll.mockResolvedValue({});
+
+    await importFromZipBytes(new Uint8Array([1]));
+
+    expect(mockInbox.storeFile).not.toHaveBeenCalled();
+    const [stored] = mockInbox.store.mock.calls[0];
+    expect(stored).toMatchObject({ id: 'bm1', title: 'A post' });
+    expect(stored).not.toHaveProperty('articlePath');
+    expect(stored).not.toHaveProperty('articleWords');
+    expect(stored).not.toHaveProperty('articleSavedAt');
   });
 });

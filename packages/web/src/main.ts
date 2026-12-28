@@ -1,32 +1,83 @@
 import { mount } from 'svelte';
+import { installBackdropPressGuard } from './lib/backdrop-press';
 import { installPreloadErrorReload } from './lib/preload-error';
-import { type Accent, applyTheme, isAccent, type Mode } from './lib/theme';
-import Root from './Root.svelte';
+import {
+  type Accent,
+  applyPalette,
+  applyTheme,
+  isAccent,
+  isPalette,
+  type Mode,
+  type Palette,
+} from './lib/theme';
+import './styles/global.css';
 
-// A tab left open across a release can no longer fetch its lazy chunks —
-// reload once to pick up the fresh shell (see lib/preload-error.ts).
-installPreloadErrorReload();
+// Keep App behind an awaited dynamic boundary. Besides making a missing app
+// chunk reject this entry (so app-loader can try a previous release), this
+// gives remoteStorage's restored connection a turn to settle before the UI's
+// file-loading components subscribe and mount.
+const { default: App } = await import('./App.svelte');
 
-// Apply the stored theme (accent + light/dark) before mount to avoid a flash.
-// Mode is reconciled with synced UserSettings once connected (see UserMenu);
-// accent is local-only, mirroring the quick-capture app.
-// localStorage can throw a SecurityError when storage is blocked (private mode,
-// blocked cookies, sandboxed iframe); fall back to defaults so mount proceeds.
-let storedAccent: string | null = null;
-let storedMode: string | null = null;
-try {
-  storedAccent = localStorage.getItem('inbox-rs:accent');
-  storedMode = localStorage.getItem('inbox-rs:theme');
-} catch {
-  // storage unavailable — keep defaults below
+let mounted: Record<string, unknown> | undefined;
+
+/**
+ * Mount the application once. Called directly by `app-loader.js` only after
+ * both stylesheets and the full boot module graph succeed within the active
+ * deadline, preventing a timed-out release from mounting over its fallback.
+ */
+export function mountApp() {
+  if (mounted) return mounted;
+
+  // Recover if a lazy chunk is temporarily unavailable during publication or a
+  // CDN inconsistency. Deploys retain old hashed assets, so this is a last line
+  // of defence rather than the normal update path (see lib/preload-error.ts).
+  installPreloadErrorReload();
+
+  // A text selection dragged past the edge of a modal must not close it (see
+  // lib/backdrop-press.ts).
+  installBackdropPressGuard();
+
+  // Apply the stored theme (accent + light/dark) before mount to avoid a flash.
+  // Mode is reconciled with synced UserSettings once connected (see UserMenu);
+  // accent is local-only, mirroring the quick-capture app.
+  // localStorage can throw a SecurityError when storage is blocked (private mode,
+  // blocked cookies, sandboxed iframe); fall back to defaults so mount proceeds.
+  let storedAccent: string | null = null;
+  let storedMode: string | null = null;
+  let storedPalette: string | null = null;
+  try {
+    storedAccent = localStorage.getItem('inbox-rs:accent');
+    storedMode = localStorage.getItem('inbox-rs:theme');
+    storedPalette = localStorage.getItem('inbox-rs:palette');
+  } catch {
+    // storage unavailable — keep defaults below
+  }
+  const accent: Accent = isAccent(storedAccent) ? storedAccent : 'indigo';
+  const mode: Mode =
+    storedMode === 'light' || storedMode === 'dark' ? storedMode : 'system';
+  const palette: Palette = isPalette(storedPalette) ? storedPalette : 'paper';
+  applyTheme(accent, mode);
+  applyPalette(palette);
+
+  const target = document.getElementById('app');
+  if (!target) throw new Error('Mount target #app not found');
+  target.replaceChildren();
+
+  mounted = mount(App, { target });
+  return mounted;
 }
-const accent: Accent = isAccent(storedAccent) ? storedAccent : 'indigo';
-const mode: Mode =
-  storedMode === 'light' || storedMode === 'dark' ? storedMode : 'system';
-applyTheme(accent, mode);
 
-const target = document.getElementById('app');
-if (!target) throw new Error('Mount target #app not found');
-const app = mount(Root, { target });
+const stageMount =
+  typeof window !== 'undefined'
+    ? (
+        window as Window & {
+          __INBOX_RS_STAGE_MOUNT__?: (url: string, fn: () => unknown) => void;
+        }
+      ).__INBOX_RS_STAGE_MOUNT__
+    : undefined;
 
-export default app;
+if (stageMount) {
+  stageMount(import.meta.url, mountApp);
+} else {
+  mountApp();
+}

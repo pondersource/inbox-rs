@@ -9,6 +9,9 @@ const {
   mockTabsSendMessage,
   mockStorageGet,
   mockFetch,
+  mockSetBadgeText,
+  mockOpenOptionsPage,
+  mockNotificationsCreate,
 } = vi.hoisted(() => {
   type Listener = (...args: unknown[]) => unknown;
   const onInstalledListeners: Listener[] = [];
@@ -22,12 +25,24 @@ const {
     mockTabsSendMessage: vi.fn(),
     mockStorageGet: vi.fn(),
     mockFetch: vi.fn(),
+    mockSetBadgeText: vi.fn(),
+    mockOpenOptionsPage: vi.fn(),
+    mockNotificationsCreate: vi.fn(),
   };
 });
 
 vi.mock('webextension-polyfill', () => ({
   default: {
+    action: {
+      setBadgeText: mockSetBadgeText,
+      setBadgeBackgroundColor: vi.fn(),
+    },
+    notifications: {
+      create: mockNotificationsCreate,
+    },
     runtime: {
+      getURL: (path: string) => `chrome-extension://test/${path}`,
+      openOptionsPage: mockOpenOptionsPage,
       onInstalled: {
         addListener: (fn: Listener) => onInstalledListeners.push(fn),
       },
@@ -138,7 +153,7 @@ describe('service-worker', () => {
       });
     });
 
-    it('does nothing when image download fails', async () => {
+    it('stores nothing and flags the failure when image download fails', async () => {
       mockFetch.mockResolvedValueOnce({ ok: false });
 
       const handler = onClickedListeners[0];
@@ -148,6 +163,8 @@ describe('service-worker', () => {
       );
 
       expect(mockFetch).toHaveBeenCalledTimes(1);
+      expect(mockSetBadgeText).toHaveBeenCalledWith({ text: '!' });
+      expect(mockNotificationsCreate).toHaveBeenCalledTimes(1);
     });
   });
 
@@ -201,6 +218,81 @@ describe('service-worker', () => {
         body: 'Selected paragraph of text',
         description: 'Source: https://example.com',
       });
+    });
+  });
+
+  describe('context menu: feedback', () => {
+    it('flashes a check on the toolbar icon after a save', async () => {
+      mockFetch.mockResolvedValueOnce({ ok: true });
+      await onClickedListeners[0](
+        { menuItemId: 'save-link', linkUrl: 'https://example.com' },
+        { id: 1 },
+      );
+      expect(mockSetBadgeText).toHaveBeenCalledWith({ text: '✓' });
+      expect(mockNotificationsCreate).not.toHaveBeenCalled();
+    });
+
+    it('flags the failure when storage rejects the save', async () => {
+      mockFetch.mockResolvedValueOnce({ ok: false, status: 500 });
+      await onClickedListeners[0](
+        { menuItemId: 'save-link', linkUrl: 'https://example.com' },
+        { id: 1 },
+      );
+      expect(mockSetBadgeText).toHaveBeenCalledWith({ text: '!' });
+      expect(mockNotificationsCreate).toHaveBeenCalledWith({
+        type: 'basic',
+        iconUrl: 'chrome-extension://test/icons/icon-128.png',
+        title: 'Inbox RS',
+        message:
+          "Couldn't save to your inbox. Open the extension to try again.",
+      });
+    });
+
+    it('still flags the failure when notifications are unavailable', async () => {
+      mockFetch.mockResolvedValueOnce({ ok: false, status: 500 });
+      mockNotificationsCreate.mockRejectedValueOnce(new Error('unsupported'));
+      await expect(
+        onClickedListeners[0](
+          { menuItemId: 'save-link', linkUrl: 'https://example.com' },
+          { id: 1 },
+        ),
+      ).resolves.toBeUndefined();
+      expect(mockSetBadgeText).toHaveBeenCalledWith({ text: '!' });
+    });
+
+    it('keeps a later result up for its full time', async () => {
+      vi.useFakeTimers();
+      try {
+        mockFetch.mockResolvedValue({ ok: true });
+        const click = {
+          menuItemId: 'save-link',
+          linkUrl: 'https://example.com',
+        };
+        await onClickedListeners[0](click, { id: 1 });
+        await vi.advanceTimersByTimeAsync(3000);
+        mockFetch.mockResolvedValue({ ok: false, status: 500 });
+        await onClickedListeners[0](click, { id: 1 });
+        mockSetBadgeText.mockClear();
+        // The first save's timer would have fired here and wiped the '!'.
+        await vi.advanceTimersByTimeAsync(2000);
+        expect(mockSetBadgeText).not.toHaveBeenCalled();
+        await vi.advanceTimersByTimeAsync(2000);
+        expect(mockSetBadgeText).toHaveBeenCalledWith({ text: '' });
+      } finally {
+        mockFetch.mockReset();
+        vi.useRealTimers();
+      }
+    });
+
+    it('opens setup instead of saving when not connected', async () => {
+      mockStorageGet.mockResolvedValue({});
+      await onClickedListeners[0](
+        { menuItemId: 'save-link', linkUrl: 'https://example.com' },
+        { id: 1 },
+      );
+      expect(mockOpenOptionsPage).toHaveBeenCalled();
+      expect(mockFetch).not.toHaveBeenCalled();
+      expect(mockNotificationsCreate).not.toHaveBeenCalled();
     });
   });
 

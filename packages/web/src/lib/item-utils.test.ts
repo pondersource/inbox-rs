@@ -14,6 +14,7 @@ const { storeItem } = vi.hoisted(() => {
 vi.mock('./stores', () => ({ storeItem }));
 
 import {
+  bookmarkImageSrc,
   makeReference,
   makeTodo,
   TYPE_ICON_PATHS,
@@ -185,6 +186,19 @@ describe('todoNote', () => {
     expect(todoNote(item)).toBeNull();
   });
 
+  it("prefers a link's own note over the page's description", () => {
+    const item: InboxItem = {
+      id: 'bm-1',
+      type: 'bookmark',
+      title: 'Link',
+      url: 'https://example.com',
+      description: 'The page describing itself',
+      body: '**Ask Sam** about this\nmore',
+      createdAt: '2026-04-01T00:00:00.000Z',
+    };
+    expect(todoNote(item)).toBe('Ask Sam about this');
+  });
+
   it('prefers the notes field over body', () => {
     // EmailItem carries both `notes` and `body`; the lookup chain is
     // notes → description → body, so notes must win.
@@ -240,6 +254,7 @@ describe('makeTodo', () => {
       completedAt: '2026-04-01T00:00:00.000Z',
       isTodo: true,
       createdAt: '2026-04-01T00:00:00.000Z',
+      cancelled: true,
     };
 
     await makeTodo(item);
@@ -248,6 +263,7 @@ describe('makeTodo', () => {
     const stored = storeItem.mock.calls[0][0] as Record<string, unknown>;
     expect(stored.isTodo).toBe(true);
     expect(stored.completed).toBe(false);
+    expect(stored).not.toHaveProperty('cancelled');
   });
 
   it('drops completedAt from the stored item', async () => {
@@ -401,5 +417,31 @@ describe('makeReference', () => {
 
     const stored = storeItem.mock.calls[0][0] as Record<string, unknown>;
     expect(stored.collectionId).toBe('col-42');
+  });
+});
+
+describe('bookmarkImageSrc', () => {
+  const remote = 'https://cdn.example.com/hero.jpg';
+  const stored = { filePath: 'files/b1.jpg', ogImage: remote };
+
+  it('shows the remote image when the bookmark has no stored copy', () => {
+    expect(bookmarkImageSrc({ ogImage: remote }, {}, new Set())).toBe(remote);
+    expect(bookmarkImageSrc({}, {}, new Set())).toBeNull();
+  });
+
+  it('shows the stored copy once it is loaded', () => {
+    expect(
+      bookmarkImageSrc(stored, { 'files/b1.jpg': 'blob:copy' }, new Set()),
+    ).toBe('blob:copy');
+  });
+
+  it('does not contact the remote host while the stored copy loads', () => {
+    expect(bookmarkImageSrc(stored, {}, new Set())).toBeNull();
+  });
+
+  it('falls back to the remote image when the stored copy cannot be loaded', () => {
+    expect(bookmarkImageSrc(stored, {}, new Set(['files/b1.jpg']))).toBe(
+      remote,
+    );
   });
 });

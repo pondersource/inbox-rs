@@ -211,7 +211,7 @@ export async function putInboxFile(
   token: string,
   options: {
     path: string;
-    body: ArrayBuffer | Uint8Array;
+    body: ArrayBuffer | Uint8Array<ArrayBuffer>;
     contentType: string;
   },
 ): Promise<void> {
@@ -237,4 +237,53 @@ export async function putInboxFile(
       `PUT /inbox/${path} for ${user.username} failed: HTTP ${r.status} — ${text.slice(0, 200)}`,
     );
   }
+}
+
+/**
+ * Read every inbox item straight from the server, bypassing the web app and
+ * its local cache. This is the only honest way to assert that an autosave
+ * actually *left the device* — the app's own UI can render a change that
+ * exists nowhere but a device-local recovery draft.
+ */
+export async function getInboxItems(
+  user: RsUser,
+  token: string,
+): Promise<InboxItem[]> {
+  return getInboxFolder<InboxItem>(user, token, 'items');
+}
+
+/** Every object in one inbox folder (`items`, `groups`, `collections`), read from the server. */
+export async function getInboxFolder<T>(
+  user: RsUser,
+  token: string,
+  folder: string,
+): Promise<T[]> {
+  const headers = { Authorization: `Bearer ${token}` };
+  const base = `${ARMADIETTO_ORIGIN}/storage/${user.username}/inbox/${folder}/`;
+  const listing = await fetch(base, {
+    headers,
+    signal: AbortSignal.timeout(DEFAULT_TIMEOUT_MS),
+  });
+  if (listing.status === 404) return [];
+  if (!listing.ok) {
+    throw new Error(`GET /inbox/${folder}/ failed: HTTP ${listing.status}`);
+  }
+  const listed = (await listing.json()) as { items?: Record<string, unknown> };
+  const ids = Object.keys(listed.items ?? {}).filter((k) => !k.endsWith('/'));
+  return Promise.all(
+    ids.map(async (id) => {
+      // A document the listing names can answer 404 for an instant while
+      // the app is rewriting it. Ask again before calling it missing.
+      for (let attempt = 1; ; attempt++) {
+        const r = await fetch(`${base}${id}`, {
+          headers,
+          signal: AbortSignal.timeout(DEFAULT_TIMEOUT_MS),
+        });
+        if (r.ok) return (await r.json()) as T;
+        if (r.status !== 404 || attempt === 4)
+          throw new Error(`GET /inbox/${folder}/${id}: HTTP ${r.status}`);
+        await new Promise((resolve) => setTimeout(resolve, 150 * attempt));
+      }
+    }),
+  );
 }
