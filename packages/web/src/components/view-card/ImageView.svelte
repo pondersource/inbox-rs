@@ -3,11 +3,18 @@
   import { blobUrls, connected, loadFileBlobUrl } from '../../lib/stores';
   import Lightbox from '../Lightbox.svelte';
 
-  let { item, titleId }: { item: ImageItem; titleId: string } = $props();
+  let { item, titleId, showTitle = true }: { item: ImageItem; titleId: string; showTitle?: boolean } = $props();
 
   let showLightbox = $state(false);
+  let failedImageSrc = $state<string | null>(null);
 
-  const imageSrc = $derived($blobUrls[item.filePath] || null);
+  const imageSrc = $derived(
+    (item.filePath && $blobUrls[item.filePath] !== failedImageSrc
+      ? $blobUrls[item.filePath]
+      : null) ||
+      (item.sourceUrl !== failedImageSrc ? item.sourceUrl : null) ||
+      null,
+  );
 
   // The parent shell wraps the per-type view in `{#key item.id}`, so
   // navigating between images remounts this component — `showLightbox`
@@ -23,7 +30,7 @@
   });
 </script>
 
-<h2 class="title" id={titleId}>{item.title}</h2>
+{#if showTitle}<h2 class="title" id={titleId}>{item.title}</h2>{/if}
 
 {#if imageSrc}
   <!-- svelte-ignore a11y_click_events_have_key_events -->
@@ -33,9 +40,13 @@
       class="view-image"
       src={imageSrc}
       alt=""
-      onerror={(e) => ((e.currentTarget as HTMLImageElement).style.display = 'none')}
+      decoding="async"
+      onerror={() => (failedImageSrc = imageSrc)}
     />
   </div>
+{/if}
+{#if failedImageSrc === item.sourceUrl}
+  <p class="status-text">Preview blocked by source</p>
 {/if}
 {#if showLightbox && imageSrc}
   <Lightbox

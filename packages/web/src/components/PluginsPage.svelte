@@ -2,8 +2,8 @@
   import chromeLogo from '../assets/logos/chrome.svg';
   import firefoxLogo from '../assets/logos/firefox.svg';
   import thunderbirdLogo from '../assets/logos/thunderbird.svg';
-  import inboxRsMobileLogo from '../assets/logos/inbox-rs-mobile.svg';
   import captureLogo from '../assets/logos/favicon-shield.svg';
+  import { BROWSER_STORE_URLS } from '../lib/constants';
   import { pluginArtifacts } from '../lib/plugin-downloads.generated';
 
   type DownloadOption = {
@@ -19,56 +19,24 @@
     logoSrc: string;
   };
 
-  const browserDownloads: DownloadOption[] = [
+  const browserDownloads = [
     {
       name: 'Chromium',
       compatibility: 'Chrome, Brave, Edge, and other Chromium browsers',
-      downloadLabel: 'Download Chromium Bundle',
-      downloadHref: pluginArtifacts.chromium.url,
-      artifactVersion: pluginArtifacts.chromium.version,
-      format: 'ZIP',
-      note: 'Chromium browsers require loading this as an unpacked extension.',
-      steps: [
-        'Download and extract the ZIP.',
-        'Open your browser\'s extensions page and enable Developer mode.',
-        'Click Load unpacked and select the extracted folder.',
-      ],
+      downloadLabel: 'Add to Chrome',
+      downloadHref: BROWSER_STORE_URLS.chromium,
       accentClass: 'chrome',
       logoSrc: chromeLogo,
     },
     {
       name: 'Firefox',
-      compatibility: 'Firefox 109+',
-      downloadLabel: 'Download Firefox Add-on',
-      downloadHref: pluginArtifacts.firefox.url,
-      artifactVersion: pluginArtifacts.firefox.version,
-      format: 'XPI',
-      note: 'Unsigned builds require temporary installation via the debugging page.',
-      steps: [
-        'Download the .xpi file.',
-        'Open about:debugging#/runtime/this-firefox.',
-        'Click Load Temporary Add-on and select the file.',
-      ],
+      compatibility: 'Firefox 140+',
+      downloadLabel: 'Add to Firefox',
+      downloadHref: BROWSER_STORE_URLS.firefox,
       accentClass: 'firefox',
       logoSrc: firefoxLogo,
     },
   ];
-
-  type MobileDownload = {
-    name: string;
-    compatibility: string;
-    repoUrl: string;
-    accentClass: string;
-    logoSrc: string;
-  };
-
-  const mobileDownload: MobileDownload = {
-    name: 'Inbox RS Mobile',
-    compatibility: 'Standalone native app · iOS & Android',
-    repoUrl: 'https://github.com/silverbucket/inbox-rs-mobile',
-    accentClass: 'mobile',
-    logoSrc: inboxRsMobileLogo,
-  };
 
   const thunderbirdDownload: DownloadOption = {
     name: 'Thunderbird',
@@ -91,7 +59,7 @@
 <section class="plugins-page">
   <div class="hero-panel">
     <div class="hero-copy">
-      <p class="eyebrow">Extensions</p>
+      <p class="eyebrow">Add-ons</p>
       <h2>Clip anything to your inbox.</h2>
       <p class="lede">
         Save web pages, emails, and quick notes to your remoteStorage account
@@ -133,22 +101,11 @@
                 <span class="compatibility">{dl.compatibility}</span>
               </div>
             </div>
-            <span class="file-pill">{dl.format} · v{dl.artifactVersion}</span>
           </div>
 
-          <a class="download-button" href={dl.downloadHref} download>
+          <a class="download-button" href={dl.downloadHref} target="_blank" rel="noopener">
             {dl.downloadLabel}
           </a>
-
-          <details class="install-details">
-            <summary>Installation steps</summary>
-            <p class="install-note">{dl.note}</p>
-            <ol class="steps">
-              {#each dl.steps as step}
-                <li>{step}</li>
-              {/each}
-            </ol>
-          </details>
         </article>
       {/each}
     </div>
@@ -215,26 +172,24 @@
     <div class="section-header">
       <h2>Mobile</h2>
       <p class="section-lede">
-        Two ways to capture from your phone. <strong>Inbox RS Mobile</strong>
-        is a separate, standalone native app (its own download, built with
-        Flutter). <strong>Quick Capture</strong> is built into Inbox RS — a PWA
-        that opens in your browser and adds to your home screen with no app
-        store and no system install.
+        <strong>Quick Capture</strong> is built into Inbox RS — a PWA that
+        opens in your browser and adds to your home screen with no app store
+        and no system install.
       </p>
     </div>
 
     <ul class="feature-list">
       <li>
-        <strong>Inbox RS Mobile</strong> — native iOS &amp; Android, with
-        share-sheet integration to send from any app
+        <strong>No install</strong> — runs in any modern browser and adds to
+        your home screen
       </li>
       <li>
-        <strong>Quick Capture</strong> — no install; runs in any modern browser
-        and adds to your home screen
+        <strong>Share sheet</strong> — send a link or a note straight from any
+        app on your phone
       </li>
       <li>
-        <strong>Note, Voice &amp; Image</strong> — both capture notes, voice
-        memos, and photos to your inbox
+        <strong>Note, Voice &amp; Image</strong> — capture notes, voice memos,
+        and photos to your inbox
       </li>
       <li>
         <strong>Offline-first</strong> — captures queue locally and sync once
@@ -243,43 +198,6 @@
     </ul>
 
     <div class="download-grid">
-      <p class="grid-label">Choose your capture app</p>
-
-      <article class={`download-card ${mobileDownload.accentClass}`}>
-        <div class="card-topline">
-          <div class="card-heading">
-            <div class={`logo-badge ${mobileDownload.accentClass}`} aria-hidden="true">
-              <img src={mobileDownload.logoSrc} alt="" />
-            </div>
-            <div class="card-title-group">
-              <h3>{mobileDownload.name}</h3>
-              <span class="compatibility">{mobileDownload.compatibility}</span>
-            </div>
-          </div>
-          <span class="file-pill">NATIVE</span>
-        </div>
-
-        <a class="download-button" href={mobileDownload.repoUrl} target="_blank" rel="noopener noreferrer">
-          View on GitHub
-        </a>
-
-        <details class="install-details">
-          <summary>Build instructions</summary>
-          <p class="install-note">
-            A standalone app from the inbox-rs-mobile repository, built from
-            source with Flutter; pre-built binaries aren't provided. It likely
-            won't be published to the App Store or Play Store for now — the
-            annual developer fees aren't justified at this stage. Prefer no
-            install? Use Quick Capture instead.
-          </p>
-          <ol class="steps">
-            <li>Clone the inbox-rs-mobile repository from GitHub.</li>
-            <li>Install Flutter and run <code>flutter pub get</code>.</li>
-            <li>Build for your target platform, e.g. <code>flutter build apk</code> or <code>flutter build ios</code>.</li>
-          </ol>
-        </details>
-      </article>
-
       <article class="download-card capture">
         <div class="card-topline">
           <div class="card-heading">
@@ -493,10 +411,6 @@
     background: linear-gradient(135deg, rgba(89, 116, 242, 0.2), transparent 48%);
   }
 
-  .download-card.mobile::before {
-    background: linear-gradient(135deg, rgba(79, 70, 229, 0.18), transparent 48%);
-  }
-
   .download-card.capture::before {
     background: linear-gradient(135deg, rgba(99, 102, 241, 0.18), transparent 48%);
   }
@@ -628,20 +542,6 @@
       linear-gradient(180deg, rgba(89, 116, 242, 0.7), rgba(37, 52, 140, 0.42) 58%, rgba(20, 22, 30, 0.18));
   }
 
-  .logo-badge.mobile {
-    border-color: rgba(79, 70, 229, 0.42);
-    box-shadow:
-      inset 0 1px 0 rgba(255, 255, 255, 0.08),
-      0 18px 34px rgba(79, 70, 229, 0.2);
-  }
-
-  .logo-badge.mobile::before {
-    background:
-      radial-gradient(circle at 40% 28%, rgba(99, 102, 241, 0.5), transparent 32%),
-      radial-gradient(circle at 64% 74%, rgba(79, 70, 229, 0.4), transparent 36%),
-      linear-gradient(180deg, rgba(79, 70, 229, 0.5), rgba(49, 46, 129, 0.38) 60%, rgba(20, 22, 30, 0.18));
-  }
-
   .logo-badge.capture {
     border-color: rgba(99, 102, 241, 0.42);
     box-shadow:
@@ -732,7 +632,7 @@
   }
 
   .steps li::marker {
-    color: var(--accent);
+    color: var(--accent-text);
     font-weight: 700;
   }
 

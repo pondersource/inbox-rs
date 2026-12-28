@@ -2,9 +2,11 @@ import type { InboxItem, NoteItem, TodoItem } from '@inbox-rs/rs-module';
 import { describe, expect, it } from 'vitest';
 import {
   filterCompletedTodos,
+  filterOnCalendarItems,
   filterOpenTodos,
   filterReferenceItems,
   filterTodos,
+  pinItemsFirst,
   sortCompletedTodosByCompletedAt,
   spliceOpenTodoOrder,
 } from './collection-todos';
@@ -67,6 +69,16 @@ describe('filterOpenTodos / filterCompletedTodos', () => {
     expect(filterOpenTodos(todos).map((t) => t.id)).toEqual(['t1', 't3']);
     expect(filterCompletedTodos(todos).map((t) => t.id)).toEqual(['t2']);
   });
+
+  it('excludes calendar-archived todos from both partitions', () => {
+    const todos: InboxItem[] = [
+      todo('t1', false),
+      { ...todo('t2', false), archived: true },
+      { ...todo('t3', true, '2026-04-02T00:00:00.000Z'), archived: true },
+    ];
+    expect(filterOpenTodos(todos).map((t) => t.id)).toEqual(['t1']);
+    expect(filterCompletedTodos(todos)).toEqual([]);
+  });
 });
 
 describe('filterReferenceItems', () => {
@@ -78,6 +90,79 @@ describe('filterReferenceItems', () => {
       ref('r2'),
     ];
     expect(filterReferenceItems(items).map((i) => i.id)).toEqual(['r1', 'r2']);
+  });
+
+  it('excludes calendar-archived reference items', () => {
+    const items: InboxItem[] = [ref('r1'), { ...ref('r2'), archived: true }];
+    expect(filterReferenceItems(items).map((i) => i.id)).toEqual(['r1']);
+  });
+
+  it('sorts references newest first within pinned and unpinned cards', () => {
+    const items: InboxItem[] = [
+      { ...ref('old'), createdAt: '2026-04-01T00:00:00.000Z' },
+      {
+        ...ref('pinned-old'),
+        pinned: true,
+        createdAt: '2026-04-02T00:00:00.000Z',
+      },
+      { ...ref('new'), createdAt: '2026-04-04T00:00:00.000Z' },
+      {
+        ...ref('pinned-new'),
+        pinned: true,
+        createdAt: '2026-04-03T00:00:00.000Z',
+      },
+    ];
+
+    expect(filterReferenceItems(items).map((i) => i.id)).toEqual([
+      'pinned-new',
+      'pinned-old',
+      'new',
+      'old',
+    ]);
+  });
+});
+
+describe('pinItemsFirst', () => {
+  it('moves pinned items first without disturbing either manual-order band', () => {
+    const items = [
+      ref('a'),
+      { ...ref('b'), pinned: true },
+      ref('c'),
+      { ...ref('d'), pinned: true },
+    ];
+
+    expect(pinItemsFirst(items).map((entry) => entry.id)).toEqual([
+      'b',
+      'd',
+      'a',
+      'c',
+    ]);
+  });
+});
+
+describe('filterOnCalendarItems', () => {
+  it('returns only archived items of any kind, newest move first', () => {
+    const items: InboxItem[] = [
+      ref('r1'),
+      { ...ref('r2'), archived: true, archivedAt: '2026-04-02T00:00:00.000Z' },
+      todo('t1', false),
+      {
+        ...todo('t2', false),
+        archived: true,
+        archivedAt: '2026-04-03T00:00:00.000Z',
+      },
+      // archived + completed: archived wins — it belongs here
+      {
+        ...todo('t3', true, '2026-04-01T00:00:00.000Z'),
+        archived: true,
+        archivedAt: '2026-04-01T00:00:00.000Z',
+      },
+    ];
+    expect(filterOnCalendarItems(items).map((i) => i.id)).toEqual([
+      't2',
+      'r2',
+      't3',
+    ]);
   });
 });
 

@@ -1,30 +1,129 @@
 <script lang="ts">
   import type { InboxItem, Collection, CollectionGroup } from '@inbox-rs/rs-module';
-  import { dndzone } from 'svelte-dnd-action';
+  import { onDestroy } from 'svelte';
+  import { type DndEvent, dragHandleZone, TRIGGERS } from 'svelte-dnd-action';
+  import { watchCollectionPointerDrag } from '../lib/collection-drop';
+  import { requestCollectionMove } from '../lib/drag';
   import {
     createCollection, storeCollection, deleteCollection, moveCollectionToGroup,
     visibleGroupedCollections, sortedGroups, storeGroup, deleteGroup,
     appConfig, updateConfig, reorderGroupCollections, setExpandedCollections,
     collectionItems, groups, orphanCollections,
+    archivedCollections, archivedGroups, setCollectionArchived, setGroupArchived,
+    favoriteCollections, collections, setActiveGroupFilters,
   } from '../lib/stores';
+  import { now } from '../lib/now';
+  import { placeTodo } from '../lib/plan';
+  import { columnSets } from '../lib/board-actions';
+  import { BOARD_UNSORTED, columnOf } from '../lib/boards';
+  import FavoriteCard from './FavoriteCard.svelte';
   import CollectionView from './CollectionView.svelte';
   import GroupSection from './GroupSection.svelte';
   import CollectionFormModal from './CollectionFormModal.svelte';
   import GroupFormModal from './GroupFormModal.svelte';
   import Fab from './Fab.svelte';
 
-  let { onselect }: {
+  let { onselect, onfocuscollection, ongroupboard = undefined }: {
     onselect: (item: InboxItem) => void;
+    /** Open a collection in focus mode (fullscreen, `#/collection/:id`). */
+    onfocuscollection: (id: string) => void;
+    /** Open a group's board (`#/group-board/:id`). */
+    ongroupboard?: (groupId: string) => void;
   } = $props();
+
+  // ── Header: summary and filter ──────────────────────────────────────
+  let filter = $state('');
+  const query = $derived(filter.trim().toLowerCase());
+  // Archiving a group leaves its collections unarchived; they're still out of view.
+  const liveCollections = $derived(
+    Object.values($collections).filter((c) => !c.archived && !$groups[c.groupId ?? '']?.archived),
+  );
+  const summary = $derived.by(() => {
+    const n = liveCollections.length;
+    const g = $sortedGroups.length;
+    const itemsTotal = liveCollections.reduce((sum, c) => sum + ($collectionItems[c.id]?.length ?? 0), 0);
+    return `Total: ${n} ${n === 1 ? 'collection' : 'collections'} in ${g} ${g === 1 ? 'group' : 'groups'} · ${itemsTotal} items`;
+  });
+  const matches = (c: Collection) => !query || c.name.toLowerCase().includes(query);
+  const found = $derived(query ? liveCollections.filter(matches) : []);
+
+  // ── Favourites: cards above the groups ──────────────────────────────
+  const favorites = $derived($favoriteCollections.filter((c) => c && !c.archived));
+
+  function todoSummary(col: Collection): { text: string; tone: 'plain' | 'week' | 'warn' | 'muted' } {
+    const todos = ($collectionItems[col.id] ?? []).filter((i) => (i.isTodo || i.type === 'todo') && !i.completed && !i.archived);
+    if (todos.length === 0) {
+      // Same rule as the board: a missing or deleted column is Unsorted.
+      const set = $columnSets.find((s) => s.id === col.boardSetId);
+      const unsorted = set
+        ? ($collectionItems[col.id] ?? []).filter((i) => columnOf(i, set) === BOARD_UNSORTED).length
+        : 0;
+      return unsorted
+        ? { text: `${unsorted} unsorted on the board`, tone: 'muted' }
+        : { text: 'Nothing to do', tone: 'muted' };
+    }
+    let week = 0;
+    let rolled = 0;
+    for (const t of todos) {
+      const p = placeTodo(t, $now);
+      if (p.rolledFrom) rolled++;
+      else if (p.section === 'week') week++;
+    }
+    const parts = [`${todos.length} to do`];
+    if (rolled) parts.push(`${rolled} rolled over`);
+    else if (week) parts.push(`${week} this week`);
+    return { text: parts.join(' · '), tone: rolled ? 'warn' : week ? 'week' : 'plain' };
+  }
+
+  function latestTitle(col: Collection): string {
+    const list = $collectionItems[col.id] ?? [];
+    let best: InboxItem | undefined;
+    for (const i of list) if (!best || i.createdAt > best.createdAt) best = i;
+    return best?.title ?? '';
+  }
+
+  // ── Folding groups (per device: a view preference, not data) ────────
+  const FOLD_KEY = 'inbox-rs:collapsed-groups';
+  function readFolded(): Set<string> {
+    try {
+      const raw = localStorage.getItem(FOLD_KEY);
+      const arr = raw ? JSON.parse(raw) : [];
+      return new Set(Array.isArray(arr) ? arr.filter((x) => typeof x === 'string') : []);
+    } catch {
+      return new Set();
+    }
+  }
+  let folded = $state<Set<string>>(readFolded());
+  function toggleFold(groupId: string) {
+    const next = new Set(folded);
+    if (next.has(groupId)) next.delete(groupId);
+    else next.add(groupId);
+    folded = next;
+    try {
+      localStorage.setItem(FOLD_KEY, JSON.stringify([...next]));
+    } catch {
+      // Storage unavailable: folding still works for this visit.
+    }
+  }
+  function peekFor(cols: Collection[]): string {
+    const favs = new Set(favorites.map((c) => c.id));
+    const names = cols.slice(0, 5).map((c) => (favs.has(c.id) ? `${c.name} ★` : c.name));
+    return names.join(', ') + (cols.length > 5 ? '…' : '');
+  }
+  const hasBoard = (cols: Collection[]) => cols.some((c) => $columnSets.some((s) => s.id === c.boardSetId));
 
   let editingCollection = $state<Collection | null>(null);
   let editingGroup = $state<CollectionGroup | null>(null);
   let collectionFormGroupId = $state<string | undefined>(undefined);
   let creatingCollection = $state(false);
+  let archiveExpanded = $state(false);
 
-  let isTouchDevice = $state(false);
+  let isTouchDevice = $state(
+    typeof window !== 'undefined' && (window.matchMedia?.('(pointer: coarse)')?.matches ?? false),
+  );
   $effect(() => {
-    const mql = window.matchMedia('(pointer: coarse)');
+    const mql = window.matchMedia?.('(pointer: coarse)');
+    if (!mql) return;
     isTouchDevice = mql.matches;
     const handler = (e: MediaQueryListEvent) => { isTouchDevice = e.matches; };
     mql.addEventListener('change', handler);
@@ -54,15 +153,27 @@
   }
 
   const sections = $derived($visibleGroupedCollections);
+
+  /** Clear the group filter from the empty state itself, so recovering
+      doesn't depend on finding whichever control set it. */
+  function showAllGroups() {
+    void setActiveGroupFilters($sortedGroups.map((g) => g.id)).catch((e) => {
+      console.error('Failed to show all groups', e);
+    });
+  }
   const orphans = $derived($orphanCollections);
 
-  // Collection ids currently visible on the page — used for expand/collapse all.
-  // Includes orphans so the toggle covers every collection rendered on the page,
-  // not just the ones inside real groups.
-  const visibleIds = $derived([
-    ...sections.flatMap(s => s.collections.map(c => c.id)),
-    ...orphans.map(c => c.id),
-  ]);
+  // Collection ids currently shown on the page — used for expand/collapse all.
+  // While filtering, that's the matches; otherwise every collection in an
+  // unfolded group, plus orphans.
+  const visibleIds = $derived(
+    query
+      ? found.map(c => c.id)
+      : [
+          ...sections.filter(s => !folded.has(s.group.id)).flatMap(s => s.collections.map(c => c.id)),
+          ...orphans.map(c => c.id),
+        ],
+  );
   const anyExpanded = $derived(visibleIds.some(id => expandedSet.has(id)));
 
   async function toggleExpandAll() {
@@ -84,16 +195,49 @@
     dndByGroup = next;
   });
 
+  // A grip drag that leaves this list and lands on a sidebar group row moves
+  // the collection into that group. The zone only ever reports "dropped
+  // outside of any" for that, so the cursor is tracked alongside the drag and
+  // hit-tested against the sidebar — see `watchCollectionPointerDrag`.
+  let pointerDrag: { collectionId: string; stop: () => string | null } | null = null;
+
   function makeConsider(groupId: string) {
-    return (e: CustomEvent<{ items: Array<Collection & { id: string }> }>) => {
+    return (e: CustomEvent<DndEvent<Collection & { id: string }>>) => {
+      const info = e.detail.info;
+      if (info.trigger === TRIGGERS.DRAG_STARTED && info.id && !pointerDrag) {
+        pointerDrag = {
+          collectionId: info.id,
+          // A group that already holds this collection is not a move target;
+          // leaving it unhighlighted is what says "this would do nothing".
+          ...watchCollectionPointerDrag(info.id, {
+            accepts: (candidate) => candidate !== groupId,
+          }),
+        };
+      }
       dndByGroup = { ...dndByGroup, [groupId]: e.detail.items };
     };
   }
 
   function makeFinalize(groupId: string) {
-    return async (e: CustomEvent<{ items: Array<Collection & { id: string }> }>) => {
+    return async (e: CustomEvent<DndEvent<Collection & { id: string }>>) => {
+      const drag = pointerDrag;
+      pointerDrag = null;
+      const droppedOnGroup = drag?.stop() ?? null;
+
       const previous = (sections.find(s => s.group.id === groupId)?.collections ?? []).map(c => ({ ...c }));
       const updated = e.detail.items;
+
+      // Dropped on a sidebar group: the zone has already reverted its own
+      // order, so persisting `updated` here would just rewrite what it was.
+      // The move is the whole gesture.
+      if (drag && droppedOnGroup && droppedOnGroup !== groupId) {
+        // Handed to the sidebar rather than done here: it expands the
+        // destination (an empty group renders no list, so the collection would
+        // otherwise appear to vanish) and raises the move's toast and Undo.
+        requestCollectionMove(drag.collectionId, droppedOnGroup);
+        return;
+      }
+
       dndByGroup = { ...dndByGroup, [groupId]: updated };
       try {
         await reorderGroupCollections(groupId, updated.map(c => c.id));
@@ -103,6 +247,15 @@
       }
     };
   }
+
+  // This page is lazily mounted and unmounts on navigation, so a drag can very
+  // plausibly outlive it. Without this the watcher's window listeners stay
+  // attached and `draggingCollectionId` stays set — only `finalize` calls
+  // `stop()`, and it never arrives if the component goes first.
+  onDestroy(() => {
+    pointerDrag?.stop();
+    pointerDrag = null;
+  });
 
   function openAddCollection(groupId: string | undefined) {
     // `undefined` means the user triggered creation outside any group (e.g.
@@ -121,6 +274,7 @@
       collectionFormGroupId = undefined;
     } catch (error) {
       console.error('Failed to create collection', error);
+      throw error; // the form shows it and stays open to retry
     }
   }
 
@@ -136,6 +290,7 @@
       editingCollection = null;
     } catch (error) {
       console.error('Failed to update collection', error);
+      throw error; // the form shows it and stays open to retry
     }
   }
 
@@ -147,6 +302,17 @@
       await deleteCollection(id);
     } catch (error) {
       console.error('Failed to delete collection', error);
+    }
+  }
+
+  async function handleArchiveCollection() {
+    if (!editingCollection) return;
+    const id = editingCollection.id;
+    editingCollection = null;
+    try {
+      await setCollectionArchived(id, true);
+    } catch (error) {
+      console.error('Failed to archive collection', error);
     }
   }
 
@@ -169,6 +335,35 @@
       console.error('Failed to delete group', error);
     }
   }
+
+  async function handleArchiveGroup() {
+    if (!editingGroup) return;
+    const id = editingGroup.id;
+    editingGroup = null;
+    try {
+      await setGroupArchived(id, true);
+    } catch (error) {
+      console.error('Failed to archive group', error);
+    }
+  }
+
+  async function handleRestoreGroup(id: string) {
+    try {
+      await setGroupArchived(id, false);
+    } catch (error) {
+      console.error('Failed to restore group', error);
+    }
+  }
+
+  async function handleRestoreCollection(id: string) {
+    try {
+      await setCollectionArchived(id, false);
+    } catch (error) {
+      console.error('Failed to restore collection', error);
+    }
+  }
+
+  const archiveCount = $derived($archivedCollections.length + $archivedGroups.length);
 
   const editingGroupIsEmpty = $derived.by(() => {
     if (!editingGroup) return false;
@@ -194,6 +389,20 @@
     conditional. On mobile the Fab is position:fixed (out of flow) and the
     toolbar collapses to zero height when no other controls are present.
   -->
+  <header class="page-head">
+    <div>
+      <h1 class="page-title">Collections</h1>
+      <p class="page-summary">{summary}</p>
+    </div>
+    <input
+      class="page-filter"
+      type="search"
+      placeholder="Filter collections"
+      aria-label="Filter collections"
+      bind:value={filter}
+    />
+  </header>
+
   <div class="page-toolbar">
     {#if visibleIds.length > 0}
       <button type="button" class="btn-expand-toggle" onclick={toggleExpandAll}>
@@ -203,24 +412,90 @@
         {anyExpanded ? 'Collapse all' : 'Expand all'}
       </button>
     {/if}
-    <Fab onclick={() => openAddCollection(undefined)} label="New collection" />
+    <span class="collection-create"><Fab onclick={() => openAddCollection(undefined)} label="New collection" /></span>
   </div>
 
-  {#each sections as section (section.group.id)}
+  {#if favorites.length > 0 && !query}
+    <section class="favorites" aria-labelledby="favorites-heading">
+      <div class="fav-head">
+        <h2 id="favorites-heading">Favorites</h2>
+        <span class="fav-hint">also first in the sidebar and in every “File into…” picker</span>
+      </div>
+      <div class="fav-grid">
+        {#each favorites as col (col.id)}
+          {@const sum = todoSummary(col)}
+          <FavoriteCard
+            collection={col}
+            groupName={col.groupId ? ($groups[col.groupId]?.name ?? '') : ''}
+            itemCount={$collectionItems[col.id]?.length ?? 0}
+            latest={latestTitle(col)}
+            todoText={sum.text}
+            tone={sum.tone}
+            onopen={() => onfocuscollection(col.id)}
+          />
+        {/each}
+      </div>
+    </section>
+  {/if}
+
+  {#if query}
+    <section class="filter-results" aria-label="Collections matching {filter}">
+      {#if found.length === 0}
+        <p class="page-empty">No collection matches “{filter}”.</p>
+      {:else}
+        <div class="collection-list">
+          {#each found as col (col.id)}
+            <CollectionView
+              collection={col}
+              expanded={isExpanded(col)}
+              {onselect}
+              {isTouchDevice}
+              onedit={() => editingCollection = col}
+              ontoggle={() => toggleExpand(col)}
+              onfocus={() => onfocuscollection(col.id)}
+            />
+          {/each}
+        </div>
+      {/if}
+    </section>
+  {/if}
+
+  {#each query ? [] : sections as section (section.group.id)}
     {@const realCount = dndByGroup[section.group.id]?.length ?? 0}
     <GroupSection
       group={section.group}
       onedit={() => editingGroup = section.group}
       onaddcollection={() => openAddCollection(section.group.id)}
+      collapsed={folded.has(section.group.id)}
+      ontogglecollapse={() => toggleFold(section.group.id)}
+      peek={realCount ? peekFor(section.collections) : 'Empty — drag a collection here'}
+      count={realCount}
+      onboard={ongroupboard && hasBoard(section.collections) ? () => ongroupboard?.(section.group.id) : undefined}
     >
       {#if realCount > 0}
         <div
           class="collection-list"
-          use:dndzone={{
+          use:dragHandleZone={{
             items: dndByGroup[section.group.id],
-            flipDurationMs: 200,
+            flipDurationMs: isTouchDevice ? 0 : 200,
             dropTargetStyle: {},
-            dragDisabled: isTouchDevice,
+            // Not a control in its own right — the header grips carry the
+            // keyboard flow. Left at the library's default of 0 this becomes
+            // an empty tab stop per group.
+            zoneTabIndex: -1,
+            // No `dragDisabled` — see the note in SidebarShell. The flag lives
+            // in a module-global inside svelte-dnd-action, shared by every
+            // `dragHandleZone` on the page, so setting it here disabled the
+            // grips everywhere, sidebar included. A handle zone doesn't need
+            // it: a touch that isn't on a grip never starts a drag.
+            //
+            // Track the cursor, not the centre of the dragged element — the
+            // same fix the sidebar zones carry, and it matters more here: these
+            // cards are whole panels, and an expanded one is taller still, so
+            // the dragged element's centre trails the cursor by most of a card.
+            // Judged by that centre, dropping one card past its neighbour never
+            // registers and the reorder silently does nothing.
+            useCursorForDetection: true,
             type: `cols-${section.group.id}`,
           }}
           onconsider={makeConsider(section.group.id)}
@@ -230,10 +505,12 @@
             <CollectionView
               collection={col}
               expanded={isExpanded(col)}
+              reorderable
               {onselect}
               {isTouchDevice}
               onedit={() => editingCollection = col}
               ontoggle={() => toggleExpand(col)}
+              onfocus={() => onfocuscollection(col.id)}
             />
           {/each}
         </div>
@@ -246,7 +523,7 @@
     </GroupSection>
   {/each}
 
-  {#if orphans.length > 0}
+  {#if !query && orphans.length > 0}
     <!--
       Advisory section for collections whose groupId is unset or points at a
       deleted group. Read-only by design: no add, no group edit, no drag.
@@ -296,20 +573,49 @@
             {isTouchDevice}
             onedit={() => editingCollection = col}
             ontoggle={() => toggleExpand(col)}
+            onfocus={() => onfocuscollection(col.id)}
           />
         {/each}
       </div>
     </section>
   {/if}
 
-  {#if $sortedGroups.length === 0 && sections.length === 0 && orphans.length === 0}
+  {#if query}
+    <!-- Filter results above stand in for the groups. -->
+  {:else if $sortedGroups.length === 0 && sections.length === 0 && orphans.length === 0}
     <p class="page-empty">
-      No groups yet. Create one from the filter bar above to organise your collections.
+      No collections yet. Collections hold your cards; groups hold related collections, like Work or Home. Use New collection to make your first one — you can create its group right there.
     </p>
   {:else if sections.length === 0 && orphans.length === 0}
     <p class="page-empty">
-      All groups are filtered out. Toggle one on in the filter bar to see collections.
+      Every group is filtered out, so no collections show.
+      <button type="button" class="page-empty-action" onclick={showAllGroups}>Show all groups</button>
     </p>
+  {/if}
+
+  {#if archiveCount > 0}
+    <section class="archive-section" aria-label="Archived collections and groups">
+      <button type="button" class="archive-toggle" aria-expanded={archiveExpanded} onclick={() => archiveExpanded = !archiveExpanded}>
+        <span>Archive</span>
+        <span class="archive-count">{archiveCount}</span>
+      </button>
+      {#if archiveExpanded}
+        <div class="archive-list">
+          {#each $archivedGroups as group (group.id)}
+            <div class="archive-row">
+              <span><strong>{group.name}</strong> · group</span>
+              <button type="button" onclick={() => void handleRestoreGroup(group.id)}>Restore</button>
+            </div>
+          {/each}
+          {#each $archivedCollections as collection (collection.id)}
+            <div class="archive-row">
+              <span><strong>{collection.name}</strong> · collection</span>
+              <button type="button" onclick={() => void handleRestoreCollection(collection.id)}>Restore</button>
+            </div>
+          {/each}
+        </div>
+      {/if}
+    </section>
   {/if}
 </div>
 
@@ -327,6 +633,7 @@
     onclose={() => editingCollection = null}
     onsave={handleEditCollection}
     ondelete={editingCollectionIsEmpty ? handleDeleteCollection : undefined}
+    onarchive={handleArchiveCollection}
   />
 {/if}
 
@@ -336,6 +643,7 @@
     onclose={() => editingGroup = null}
     onsave={handleEditGroup}
     ondelete={editingGroupIsEmpty ? handleDeleteGroup : undefined}
+    onarchive={handleArchiveGroup}
   />
 {/if}
 
@@ -344,6 +652,82 @@
     display: flex;
     flex-direction: column;
     gap: 1.25rem;
+  }
+
+  .page-head {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: flex-end;
+    gap: 0.75rem 1.25rem;
+    margin-bottom: 0.25rem;
+  }
+
+  .page-head > div {
+    flex: 1 1 14rem;
+  }
+
+  .page-title {
+    margin: 0;
+    font-size: clamp(1.8rem, 3vw, 2.35rem);
+    font-weight: 650;
+    letter-spacing: -0.045em;
+    line-height: 1.2;
+  }
+
+  .page-summary {
+    margin: 0.15rem 0 0;
+    font-size: 0.85rem;
+    color: var(--text-muted);
+  }
+
+  .page-filter {
+    flex: 0 1 18rem;
+    min-width: 0;
+    padding: 0.5rem 0.75rem;
+    border: 1px solid var(--border);
+    border-radius: 999px;
+    background: var(--surface);
+    color: var(--text);
+    font: inherit;
+    /* >= 1rem keeps iOS Safari from zooming on focus. */
+    font-size: 1rem;
+  }
+
+  .page-filter:focus {
+    outline: none;
+    border-color: var(--accent);
+  }
+
+  .favorites {
+    margin-bottom: 1.5rem;
+  }
+
+  .fav-head {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: 0.6rem;
+    margin-bottom: 0.65rem;
+  }
+
+  .fav-head h2 {
+    margin: 0;
+    font-size: 1rem;
+  }
+
+  .fav-hint {
+    font-size: 0.8rem;
+    color: var(--text-muted);
+  }
+
+  .fav-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(14rem, 1fr));
+    gap: 0.75rem;
+  }
+
+  .filter-results {
+    margin-bottom: 1.5rem;
   }
 
   .page-toolbar {
@@ -396,6 +780,54 @@
     gap: 0.75rem;
   }
 
+  .archive-section {
+    border: 1px solid var(--border);
+    border-radius: var(--radius-sm);
+    overflow: hidden;
+  }
+
+  .archive-toggle, .archive-row {
+    width: 100%;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.75rem;
+  }
+
+  .archive-toggle {
+    border: none;
+    background: var(--surface-tint);
+    color: var(--text-muted);
+    padding: 0.65rem 0.85rem;
+    font-size: 0.85rem;
+    cursor: pointer;
+  }
+
+  .archive-count {
+    font-variant-numeric: tabular-nums;
+  }
+
+  .archive-list {
+    display: flex;
+    flex-direction: column;
+  }
+
+  .archive-row {
+    padding: 0.6rem 0.85rem;
+    border-top: 1px solid var(--border);
+    color: var(--text-muted);
+    font-size: 0.82rem;
+  }
+
+  .archive-row button {
+    border: 1px solid var(--border);
+    border-radius: var(--radius-sm);
+    background: none;
+    color: var(--text);
+    padding: 0.3rem 0.6rem;
+    cursor: pointer;
+  }
+
   .group-empty {
     font-size: 0.85rem;
     color: var(--text-muted);
@@ -407,6 +839,15 @@
     color: var(--text-muted);
     text-align: center;
     margin-top: 1rem;
+  }
+
+  .page-empty-action {
+    padding: 0;
+    border: none;
+    background: none;
+    color: var(--accent-text);
+    font: inherit;
+    cursor: pointer;
   }
 
   /* Advisory section for orphan collections. Visually distinct from real
@@ -487,7 +928,7 @@
   .link {
     background: none;
     border: none;
-    color: var(--accent);
+    color: var(--accent-text);
     cursor: pointer;
     padding: 0;
     font: inherit;
@@ -508,6 +949,9 @@
   }
 
   @media (max-width: 600px) {
+    .collection-create { display: none; }
+    .page-title { font-size: 1.5rem; letter-spacing: -0.03em; }
+    .page-filter { flex-basis: 100%; width: 100%; }
     .collections-page {
       /* Tighter bottom padding on mobile — the FAB sits closer to the edge
          and the list should feel dense. */

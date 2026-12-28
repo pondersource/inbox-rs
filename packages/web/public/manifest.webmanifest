@@ -1,11 +1,12 @@
 {
+  "id": "/",
   "name": "Inbox RS",
   "short_name": "Inbox RS",
-  "description": "A universal inbox for saving URLs, notes, images, emails, and audio — backed by remoteStorage.",
+  "description": "One inbox for links, notes, images, audio, documents, and email — capture from anywhere, file it, schedule it. Backed by remoteStorage: your data on storage you own.",
   "start_url": "/",
   "display": "standalone",
-  "background_color": "#f8f9fb",
-  "theme_color": "#f8f9fb",
+  "background_color": "#f6efdc",
+  "theme_color": "#f6efdc",
   "icons": [
     {
       "src": "/favicon-32.png",
@@ -54,11 +55,26 @@
   ],
   "share_target": {
     "action": "/capture/",
-    "method": "GET",
+    "method": "POST",
+    "enctype": "multipart/form-data",
     "params": {
       "title": "title",
       "text": "text",
-      "url": "url"
+      "url": "url",
+      "files": [
+        {
+          "name": "files",
+          "accept": ["text/calendar", ".ics", "image/*"]
+        }
+      ]
     }
-  }
+  },
+  "file_handlers": [
+    {
+      "action": "/capture/",
+      "accept": {
+        "text/calendar": [".ics"]
+      }
+    }
+  ]
 }

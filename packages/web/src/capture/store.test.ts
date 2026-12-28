@@ -13,10 +13,15 @@ vi.mock('@inbox-rs/rs-module/runtime', async (importOriginal) => {
 });
 
 import {
+  captureImage,
   captureNote,
+  captureSharedFile,
+  captureVoice,
+  clearConfig,
   finishConnectFromRedirect,
   flushQueue,
   getHistory,
+  loadKnownTags,
   pendingCount,
   removeRecord,
   startConnect,
@@ -182,6 +187,64 @@ describe('finishConnectFromRedirect', () => {
 });
 
 describe('capture history + delivery', () => {
+  it('reads the #words of a typed one-line note as tags, only when asked', () => {
+    const typed = captureNote('buy seeds #garden', undefined, {
+      readTags: true,
+    });
+    expect(typed.item).toMatchObject({
+      type: 'note',
+      title: 'buy seeds',
+      body: 'buy seeds',
+      tags: ['garden'],
+    });
+
+    // Shared or pasted text keeps its hashtags as content.
+    const shared = captureNote('Loving the new #svelte release');
+    expect(shared.item).toMatchObject({
+      body: 'Loving the new #svelte release',
+    });
+    expect(shared.item).not.toHaveProperty('tags');
+  });
+
+  it('stores a lone URL as a bookmark so the main app treats it as a link', () => {
+    const record = captureNote(' https://x.com/jack/status/20 ');
+    expect(record.mode).toBe('note');
+    expect(record.preview).toBe('https://x.com/jack/status/20');
+    expect(record.item).toEqual({
+      id: record.id,
+      type: 'bookmark',
+      title: 'https://x.com/jack/status/20',
+      url: 'https://x.com/jack/status/20',
+      createdAt: record.item.createdAt,
+    });
+  });
+
+  it('labels a shared link with the title the share sheet supplied', () => {
+    const shared = {
+      url: 'https://x.com/jack/status/20',
+      title: ' jack on X ',
+    };
+    const record = captureNote('https://x.com/jack/status/20', shared);
+    expect(record.item).toMatchObject({
+      type: 'bookmark',
+      title: 'jack on X',
+      url: 'https://x.com/jack/status/20',
+    });
+    expect(record.item).not.toHaveProperty('body');
+
+    // The title only applies to the link it came with.
+    const other = captureNote('https://example.com', shared);
+    expect(other.item).toMatchObject({
+      type: 'bookmark',
+      title: 'https://example.com',
+    });
+  });
+
+  it('keeps text that merely contains a URL as a note', () => {
+    const record = captureNote('read https://x.com/jack later');
+    expect(record.item.type).toBe('note');
+  });
+
   it('queues a note and counts it as pending', () => {
     const record = captureNote('  buy milk  ');
     expect(record.status).toBe('queued');
@@ -193,6 +256,85 @@ describe('capture history + delivery', () => {
     const history = getHistory();
     expect(history).toHaveLength(1);
     expect(pendingCount(history)).toBe(1);
+  });
+
+  it('uses only the first line for a generated note title', () => {
+    const record = captureNote(
+      'a short title\r\nand some more text about stuff',
+    );
+
+    expect(record.item.title).toBe('a short title');
+    expect((record.item as NoteItem).body).toBe(
+      'a short title\r\nand some more text about stuff',
+    );
+  });
+
+  it('stores optional text with image captures', async () => {
+    const record = await captureImage(
+      new File(['image'], 'photo.jpg', { type: 'image/jpeg' }),
+      '  A useful caption  ',
+    );
+
+    expect(record.preview).toBe('A useful caption');
+    expect(record.item).toMatchObject({
+      type: 'image',
+      description: 'A useful caption',
+    });
+  });
+
+  it('turns a shared .ics into a scheduled note with no blob', async () => {
+    const ics =
+      'BEGIN:VCALENDAR\nBEGIN:VEVENT\nSUMMARY:Standup\nDTSTART:20261110T090000Z\nDTEND:20261110T093000Z\nEND:VEVENT\nEND:VCALENDAR';
+    const record = await captureSharedFile(
+      new File([ics], 'invite.ics', { type: 'text/calendar' }),
+    );
+
+    expect(record.mode).toBe('file');
+    expect(record.hasBlob).toBe(false);
+    expect(record.preview).toBe('Standup');
+    expect(record.item).toMatchObject({
+      type: 'note',
+      title: 'Standup',
+      startsAt: '2026-11-10T09:00:00.000Z',
+    });
+    expect(getHistory()).toHaveLength(1);
+  });
+
+  it('queues any other shared file as a document with its bytes', async () => {
+    const record = await captureSharedFile(
+      new File(['%PDF'], 'ticket.pdf', { type: 'application/pdf' }),
+    );
+
+    expect(record.hasBlob).toBe(true);
+    expect(record.item).toMatchObject({
+      type: 'document',
+      title: 'ticket.pdf',
+      filePath: `files/${record.id}.pdf`,
+      mimeType: 'application/pdf',
+    });
+  });
+
+  it('routes a shared image through the photo capture', async () => {
+    const record = await captureSharedFile(
+      new File(['image'], 'photo.jpg', { type: 'image/jpeg' }),
+    );
+
+    expect(record.mode).toBe('image');
+    expect(record.item.type).toBe('image');
+  });
+
+  it('stores optional text with voice captures', async () => {
+    const record = await captureVoice(
+      new Blob(['audio'], { type: 'audio/webm' }),
+      12,
+      '  Context for this recording  ',
+    );
+
+    expect(record.preview).toBe('Context for this recording');
+    expect(record.item).toMatchObject({
+      type: 'audio',
+      description: 'Context for this recording',
+    });
   });
 
   it('delivers queued notes to remoteStorage and marks them synced (FIFO)', async () => {
@@ -211,6 +353,30 @@ describe('capture history + delivery', () => {
     // oldest-first: the first PUT carries the earliest note
     const firstBody = JSON.parse(fetchMock.mock.calls[0][1].body);
     expect(firstBody.body).toBe('first');
+  });
+
+  it('keeps a capture queued while a flush is awaiting the network', async () => {
+    storage.setItem(CONFIG_KEY, SYNCED_CONFIG);
+    let resolveFetch!: (value: unknown) => void;
+    const fetchMock = vi
+      .fn()
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            resolveFetch = resolve;
+          }),
+      )
+      .mockResolvedValue({ ok: true });
+    vi.stubGlobal('fetch', fetchMock);
+
+    captureNote('first');
+    const flushing = flushQueue();
+    await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledOnce());
+    captureNote('second');
+    resolveFetch({ ok: true });
+    const history = await flushing;
+
+    expect(history.map((r) => r.status)).toEqual(['queued', 'synced']);
   });
 
   it('marks a capture failed (and keeps it pending) when delivery errors', async () => {
@@ -239,5 +405,76 @@ describe('capture history + delivery', () => {
     const record = captureNote('temporary');
     const history = await removeRecord(record.id);
     expect(history).toHaveLength(0);
+  });
+});
+
+describe('loadKnownTags', () => {
+  const TAG_NAMES_KEY = 'inbox-rs-capture:tag-names';
+  const config = {
+    userAddress: 'me@example.com',
+    token: 'tok',
+    href: 'https://storage.example.com/me',
+  };
+
+  /** A storage server holding one tagged note. */
+  function serve() {
+    const fetchMock = vi.fn(async (url: string) => {
+      const body = url.endsWith('/inbox/items/')
+        ? { items: { n1: { ETag: 'e1' } } }
+        : { id: 'n1', tags: ['garden'] };
+      return { ok: true, status: 200, json: async () => body };
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    return fetchMock;
+  }
+
+  beforeEach(() => localStorage.clear());
+  afterEach(() => vi.unstubAllGlobals());
+
+  it('reads the tags in use from storage and remembers them', async () => {
+    localStorage.setItem(CONFIG_KEY, JSON.stringify(config));
+    const fetchMock = serve();
+    const seen: string[][] = [];
+    await loadKnownTags((tags) => seen.push(tags.map((t) => t.tag)), config);
+    expect(seen.at(-1)).toEqual(['garden']);
+    expect(fetchMock.mock.calls.map(([url]) => url)).toEqual([
+      'https://storage.example.com/me/inbox/items/',
+      'https://storage.example.com/me/inbox/items/n1',
+    ]);
+
+    // Next time: offered at once, and only the listing is asked for.
+    fetchMock.mockClear();
+    const again: string[][] = [];
+    await loadKnownTags((tags) => again.push(tags.map((t) => t.tag)), config);
+    expect(again[0]).toEqual(['garden']);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('does nothing without a connection', async () => {
+    const fetchMock = serve();
+    const onTags = vi.fn();
+    await loadKnownTags(onTags, null);
+    expect(onTags).not.toHaveBeenCalled();
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it('forgets the remembered tags with the connection', async () => {
+    serve();
+    localStorage.setItem(CONFIG_KEY, JSON.stringify(config));
+    await loadKnownTags(() => {}, config);
+    expect(localStorage.getItem(TAG_NAMES_KEY)).toContain('garden');
+    clearConfig();
+    expect(localStorage.getItem(TAG_NAMES_KEY)).toBeNull();
+  });
+
+  it('does not put the names back when the read ends after a disconnect', async () => {
+    serve();
+    localStorage.setItem(CONFIG_KEY, JSON.stringify(config));
+    const onTags = vi.fn();
+    const reading = loadKnownTags(onTags, config);
+    clearConfig();
+    await reading;
+    expect(localStorage.getItem(TAG_NAMES_KEY)).toBeNull();
+    expect(onTags).not.toHaveBeenCalled();
   });
 });

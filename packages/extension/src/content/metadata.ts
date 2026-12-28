@@ -26,11 +26,21 @@ function getMetadata() {
   const host = location.hostname.replace(/^www\./, '');
   const tweetImages =
     host === 'twitter.com' || host === 'x.com' ? extractTweetImages() : [];
+  const redditImage =
+    host === 'reddit.com' || host.endsWith('.reddit.com')
+      ? extractRedditImage()
+      : undefined;
 
   return {
     title: getMeta('og:title') || document.title || '',
     description: getMeta('og:description') || getMeta('description') || '',
-    ogImage: getMeta('og:image') || getMeta('twitter:image') || undefined,
+    // Reddit's og:image is a generated share card (share.redd.it), not the
+    // post's image, so the post's own image comes first there.
+    ogImage:
+      redditImage ||
+      getMeta('og:image') ||
+      getMeta('twitter:image') ||
+      undefined,
     siteName: getMeta('og:site_name') || undefined,
     contentType: document.contentType,
     favicon,
@@ -59,7 +69,7 @@ function getEmbeddedContent(): string | undefined {
   // Reddit
   if (host === 'reddit.com' || host.endsWith('.reddit.com')) {
     const postBody = document.querySelector(
-      '[data-click-id="text"] .md, .RichTextJSON-root, shreddit-post',
+      '[data-click-id="text"] .md, .RichTextJSON-root, shreddit-post div[id$="-post-rtjson-content"], shreddit-post [slot="text-body"] .md',
     );
     if (postBody) return postBody.textContent?.trim() || undefined;
   }
@@ -71,6 +81,23 @@ function getEmbeddedContent(): string | undefined {
   }
 
   return undefined;
+}
+
+/** Extract the canonical image from Reddit's modern custom-element markup. */
+function extractRedditImage(): string | undefined {
+  const post = document.querySelector(
+    'shreddit-post[post-type="image"][content-href]',
+  );
+  const value = post?.getAttribute('content-href');
+  if (!value) return undefined;
+  try {
+    const url = new URL(value, location.href);
+    return url.protocol === 'http:' || url.protocol === 'https:'
+      ? url.href
+      : undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 /** Extract tweet text and images from Twitter/X */
@@ -187,8 +214,30 @@ function waitForElement(
   });
 }
 
+/** Well above any article page. A larger document is not serialised. */
+const MAX_PAGE_HTML_CHARS = 5_000_000;
+
+/**
+ * The page as it stands now, for the popup to find the article in. Asked
+ * for only when the user saves the page. `url` is this document's address
+ * at that moment: the tab may have moved on since the popup opened, and
+ * the popup must not attach another page's text to the one being saved.
+ */
+function getPageHtml(): { html: string; baseUrl: string; url: string } | null {
+  if (!/^(?:text\/html|application\/xhtml\+xml)$/.test(document.contentType)) {
+    return null;
+  }
+  const html = document.documentElement.outerHTML;
+  if (html.length > MAX_PAGE_HTML_CHARS) return null;
+  return { html, baseUrl: document.baseURI, url: location.href };
+}
+
 // Listen for messages from the background/popup
 chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
+  if (msg.type === 'get-page-html') {
+    sendResponse(getPageHtml());
+    return;
+  }
   if (msg.type === 'get-metadata') {
     const host = location.hostname.replace(/^www\./, '');
     const isSPA = host === 'twitter.com' || host === 'x.com';

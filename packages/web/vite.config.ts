@@ -2,8 +2,8 @@ import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { svelte } from '@sveltejs/vite-plugin-svelte';
-import { defineConfig } from 'vite';
 import { VitePWA } from 'vite-plugin-pwa';
+import { defineConfig } from 'vitest/config';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const { version } = JSON.parse(
@@ -15,12 +15,37 @@ const { version } = JSON.parse(
 // help. Production builds leave both off — nothing here changes for them.
 const isStaging = process.env.STAGING_BUILD === '1';
 
-export default defineConfig({
+export default defineConfig(({ command }) => ({
   plugins: [
     svelte(),
+    {
+      name: 'mark-staged-boot-manifest',
+      enforce: 'post',
+      generateBundle: {
+        order: 'post',
+        handler(_options, bundle) {
+          const asset = bundle['asset-manifest.json'];
+          if (
+            !asset ||
+            asset.type !== 'asset' ||
+            typeof asset.source !== 'string'
+          ) {
+            return;
+          }
+          const manifest = JSON.parse(asset.source) as Record<
+            string,
+            Record<string, unknown>
+          >;
+          for (const key of ['src/main.ts', 'src/capture/main.ts']) {
+            if (manifest[key]) manifest[key].stagedMount = true;
+          }
+          asset.source = JSON.stringify(manifest, null, 2);
+        },
+      },
+    },
     VitePWA({
-      registerType: 'autoUpdate',
-      injectRegister: 'auto',
+      registerType: 'prompt',
+      injectRegister: false,
       manifest: false,
       includeAssets: [
         'manifest.webmanifest',
@@ -32,50 +57,46 @@ export default defineConfig({
         'icon-192-maskable.png',
         'icon-512-maskable.png',
       ],
-      workbox: {
-        // Workbox maps directory URLs to their precached index.html entries.
-        // Keep their content-hash revisions: package versions can stay the same
-        // across deployments, leaving version-keyed aliases on an old shell.
-        directoryIndex: 'index.html',
-        cleanupOutdatedCaches: true,
-        navigateFallback: '/index.html',
-        // The quick-capture app is its own shell (capture/index.html). Without
-        // this, any /capture/ navigation that isn't an exact precache match
-        // (query params from OAuth redirects or a future share_target, sub-
-        // paths) falls through to the MAIN app's index.html and boots the
-        // wrong app inside the capture PWA window.
-        navigateFallbackDenylist: [/^\/capture\//],
-        globPatterns: ['**/*.{js,css,html,png,svg,webmanifest,wasm}'],
+      // Custom worker (src/sw.ts) so it can receive POST share-target files.
+      // clientsClaim, SKIP_WAITING, the navigation fallback/denylist, URL
+      // param stripping, outdated-cache cleanup and the lazy-chunks runtime
+      // route all live in src/sw.ts now; only precache-manifest options stay.
+      strategies: 'injectManifest',
+      srcDir: 'src',
+      filename: 'sw.ts',
+      injectManifest: {
+        // app-loader.js registers /sw.js as a classic script.
+        rollupFormat: 'iife',
+        // No version-keyed entries for '/' and '/capture/': Workbox maps
+        // directory URLs to their precached index.html, whose revision is a
+        // content hash. GitHub Pages deploys without a version bump, which
+        // would leave version-keyed aliases on an old shell.
+        globPatterns: ['**/*.{js,css,html,json,png,svg,webmanifest,wasm}'],
         globIgnores: [
           'ml/**/*',
           'atomic-sdk/**/*',
+          // Boot manifest must stay network-only: app-loader fetches it with
+          // cache: no-store (?t=…) to detect new releases. Precaching it would
+          // let ignoreURLParametersMatching (src/sw.ts) serve a stale manifest.
+          'asset-manifest.json',
           // Lazy-only heavyweights (~1.4 MB minified combined). They're
           // dynamic-imported and most sessions never execute them, yet
           // precaching forces every visitor to download them on install and
           // re-download on every release (content hashes change). Excluding
           // them avoids precaching these optional loads. The all-backend
           // storage shell stays cached (see scripts/check-precache-budget.mjs).
-          // The runtime
-          // CacheFirst route below still makes them offline-available after
+          // The CacheFirst route in src/sw.ts still makes them offline-available after
           // first use (hashed filenames are immutable, so CacheFirst is safe).
           'assets/transformers-*.js',
           'assets/MarkdownEditor-*.js',
           'assets/MarkdownEditor-*.css',
-        ],
-        runtimeCaching: [
-          {
-            urlPattern:
-              /\/assets\/(transformers|MarkdownEditor)-[^/]*\.(js|css)$/,
-            handler: 'CacheFirst',
-            options: {
-              cacheName: 'lazy-chunks',
-              expiration: {
-                maxEntries: 12,
-                maxAgeSeconds: 60 * 60 * 24 * 60, // 60 days
-              },
-              cacheableResponse: { statuses: [0, 200] },
-            },
-          },
+          // Calendar linking needs the network anyway (it previews through
+          // the CalDAV relay), so its sheet loads on first use.
+          'assets/LinkCalendarSheet-*.js',
+          'assets/LinkCalendarSheet-*.css',
+          // Extension/add-on download page is network-only and loads on demand.
+          'assets/PluginsPage-*.js',
+          'assets/PluginsPage-*.css',
         ],
       },
     }),
@@ -83,6 +104,15 @@ export default defineConfig({
   define: {
     __APP_VERSION__: JSON.stringify(version),
     __STAGING__: JSON.stringify(isStaging),
+    // Only a real `vite build` (the deploy workflows, and CI's build check)
+    // stamps a date/time — `vite dev`/vitest never deploy anything, so a
+    // stamp there would just be whenever the process happened to start, not
+    // a release date. See review: github.com/silverbucket/inbox-rs/pull/225#discussion_r3904728312
+    __BUILD_DATE__: JSON.stringify(
+      command === 'build'
+        ? `${new Date().toISOString().slice(0, 16).replace('T', ' ')} UTC`
+        : '',
+    ),
   },
   server: {
     port: 5173,
@@ -99,6 +129,7 @@ export default defineConfig({
     ...(process.env.VITEST ? { conditions: ['browser'] } : {}),
   },
   build: {
+    manifest: 'asset-manifest.json',
     // Bump above Vite's default `modules` baseline so top-level `await` is
     // available. Used in `src/lib/rs.ts` to gate RS construction on a
     // corrupt-IndexedDB self-recovery probe. TLA shipped in Chrome 89 / Edge
@@ -110,9 +141,14 @@ export default defineConfig({
     sourcemap: isStaging,
     rollupOptions: {
       input: {
-        main: path.resolve(__dirname, 'index.html'),
-        capture: path.resolve(__dirname, 'capture/index.html'),
+        mainShell: path.resolve(__dirname, 'index.html'),
+        captureShell: path.resolve(__dirname, 'capture/index.html'),
+        main: path.resolve(__dirname, 'src/main.ts'),
+        capture: path.resolve(__dirname, 'src/capture/main.ts'),
       },
     },
   },
-});
+  test: {
+    css: true,
+  },
+}));

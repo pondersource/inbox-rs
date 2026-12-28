@@ -1,16 +1,16 @@
 {
   "name": "@inbox-rs/thunderbird",
-  "version": "2.4.2",
+  "version": "2.8.0",
   "private": true,
   "type": "module",
   "scripts": {
     "dev": "vite build --watch",
     "build": "vite build",
-    "package": "vite build && cd dist && zip -r ../inbox-rs.xpi .",
+    "package": "bun run --cwd ../.. package:thunderbird",
     "test": "vitest run"
   },
   "dependencies": {
-    "@inbox-rs/rs-module": "*"
+    "@inbox-rs/rs-module": "workspace:*"
   },
   "devDependencies": {
     "@sveltejs/vite-plugin-svelte": "^5.0.0",

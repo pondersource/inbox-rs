@@ -477,6 +477,94 @@ describe('DirectRS', () => {
     });
   });
 
+  describe('listFolder', () => {
+    it('lists the documents of a folder with their ETags', async () => {
+      const fetchImpl = vi.fn().mockResolvedValue(
+        jsonResponse({
+          '@context': 'http://remotestorage.io/spec/folder-description',
+          items: {
+            abc: { ETag: 'e1', 'Content-Type': 'application/json' },
+            def: { ETag: 'e2' },
+            'nested/': { ETag: 'e3' },
+          },
+        }),
+      );
+      const rs = new DirectRS(config, fetchImpl);
+
+      await expect(rs.listFolder('items/')).resolves.toEqual({
+        abc: 'e1',
+        def: 'e2',
+      });
+      expect(fetchImpl).toHaveBeenCalledWith(
+        'https://storage.example.com/storage/alice/inbox/items/',
+        { headers: { Authorization: 'Bearer tok' } },
+      );
+    });
+
+    it('reads the flat listing of the first spec drafts', async () => {
+      const fetchImpl = vi
+        .fn()
+        .mockResolvedValue(jsonResponse({ abc: 'e1', 'nested/': 'e2' }));
+      const rs = new DirectRS(config, fetchImpl);
+      await expect(rs.listFolder('items/')).resolves.toEqual({ abc: 'e1' });
+    });
+
+    it('is empty for a folder that does not exist yet', async () => {
+      const fetchImpl = vi
+        .fn()
+        .mockResolvedValue(new Response(null, { status: 404 }));
+      const rs = new DirectRS(config, fetchImpl);
+      await expect(rs.listFolder('items/')).resolves.toEqual({});
+    });
+
+    it('throws on any other failure', async () => {
+      const fetchImpl = vi
+        .fn()
+        .mockResolvedValue(new Response(null, { status: 401 }));
+      const rs = new DirectRS(config, fetchImpl);
+      await expect(rs.listFolder('items/')).rejects.toThrow('List failed: 401');
+    });
+  });
+
+  describe('getObject', () => {
+    it('GETs JSON with bearer auth', async () => {
+      const fetchImpl = vi
+        .fn()
+        .mockResolvedValue(
+          jsonResponse({ sockethubUrl: 'https://relay.test' }),
+        );
+      const rs = new DirectRS(config, fetchImpl);
+
+      await expect(rs.getUserSettings()).resolves.toEqual({
+        sockethubUrl: 'https://relay.test',
+      });
+      expect(fetchImpl).toHaveBeenCalledWith(
+        'https://storage.example.com/storage/alice/inbox/config/user',
+        {
+          headers: { Authorization: 'Bearer tok' },
+        },
+      );
+    });
+
+    it('returns empty user settings when config/user does not exist', async () => {
+      const fetchImpl = vi
+        .fn()
+        .mockResolvedValue(emptyResponse({ ok: false, status: 404 }));
+      const rs = new DirectRS(config, fetchImpl);
+
+      await expect(rs.getUserSettings()).resolves.toEqual({});
+    });
+
+    it('throws on non-404 failures', async () => {
+      const fetchImpl = vi
+        .fn()
+        .mockResolvedValue(emptyResponse({ ok: false, status: 401 }));
+      const rs = new DirectRS(config, fetchImpl);
+
+      await expect(rs.getUserSettings()).rejects.toThrow('Get failed: 401');
+    });
+  });
+
   describe('storeFile', () => {
     it('PUTs binary body with the supplied MIME type', async () => {
       const fetchImpl = vi.fn().mockResolvedValue(emptyResponse());
@@ -507,6 +595,40 @@ describe('DirectRS', () => {
       await expect(
         rs.storeFile('files/x.png', new ArrayBuffer(0), 'image/png'),
       ).rejects.toThrow('Store file failed: 500');
+    });
+  });
+
+  describe('deleteFile', () => {
+    it('DELETEs the path and treats a missing file as gone', async () => {
+      const fetchImpl = vi
+        .fn()
+        .mockResolvedValueOnce(emptyResponse({ status: 204 }))
+        .mockResolvedValueOnce(emptyResponse({ ok: false, status: 404 }));
+      const rs = new DirectRS(config, fetchImpl);
+
+      await rs.deleteFile('files/abc.article.md');
+      await rs.deleteFile('files/missing.article.md');
+
+      expect(fetchImpl).toHaveBeenNthCalledWith(
+        1,
+        'https://storage.example.com/storage/alice/inbox/files/abc.article.md',
+        expect.objectContaining({
+          method: 'DELETE',
+          headers: expect.objectContaining({ Authorization: 'Bearer tok' }),
+        }),
+      );
+      expect(fetchImpl).toHaveBeenCalledTimes(2);
+    });
+
+    it('throws when the server refuses the delete', async () => {
+      const fetchImpl = vi
+        .fn()
+        .mockResolvedValue(emptyResponse({ ok: false, status: 500 }));
+      const rs = new DirectRS(config, fetchImpl);
+
+      await expect(rs.deleteFile('files/x.md')).rejects.toThrow(
+        'Delete file failed: 500',
+      );
     });
   });
 

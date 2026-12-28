@@ -9,17 +9,20 @@
  *
  * Budget rationale: the all-backend rs.js/widget preview includes the Solid,
  * LWS, OneDrive and NextGraph SDKs in the offline app shell. The initial preview
- * precache was 2060 KiB (including the 1101 KiB stores chunk). The unchanged
- * 2.25 MiB cap initially left about 244 KiB for shell changes, while rejecting
+ * precache was 2060 KiB (including the 1101 KiB stores chunk). The first
+ * 2.25 MiB cap left about 244 KiB for shell changes, while rejecting
  * lazy transformers or MarkdownEditor chunk being accidentally precached.
  * Keep the storage shell cached so guest data and provider selection work
  * offline; do not exclude the stores chunk to satisfy this guard.
+ * Upstream's own shell grew from 1.2 to 1.65 MiB up to version 2.8.0 (boards,
+ * tags, saved article text). With our storage code that is 2755 KiB, so the
+ * limit is 2.9 MiB, which leaves about the same margin as before.
  */
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-const BUDGET_BYTES = 2.25 * 1024 * 1024;
+const BUDGET_BYTES = 2.9 * 1024 * 1024;
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const swPath = path.resolve(__dirname, '../packages/web/dist/sw.js');
@@ -34,9 +37,14 @@ try {
   process.exit(1);
 }
 
-// Workbox emits the manifest as [{url:"...",revision:"..."}]. Sum the size of
-// each referenced dist file.
-const urls = [...sw.matchAll(/url:\s*"([^"]+)"/g)].map((m) => m[1]);
+// The injected manifest is JSON: [{"revision":"...","url":"..."}]. Sum the size of
+// each referenced dist file. Count each URL once: `includeAssets` and the
+// glob both list the icons and web manifest, but Workbox collapses identical
+// entries and fetches every URL a single time on install, so a duplicate
+// costs the visitor nothing.
+const urls = [
+  ...new Set([...sw.matchAll(/"?url"?:\s*"([^"]+)"/g)].map((m) => m[1])),
+];
 if (urls.length === 0) {
   console.error(
     '[precache-budget] no precache entries found in sw.js — did the Workbox output format change?',
@@ -73,7 +81,7 @@ if (total > BUDGET_BYTES) {
     console.error(`  ${kib(bytes).padStart(9)}  ${url}`);
   }
   console.error(
-    '\nIf a lazy-loaded chunk landed in the precache, add it to workbox.globIgnores' +
+    '\nIf a lazy-loaded chunk landed in the precache, add it to injectManifest.globIgnores' +
       ' in packages/web/vite.config.ts (see the transformers/MarkdownEditor entries).',
   );
   process.exit(1);

@@ -1,31 +1,78 @@
 @import "./theme-accents.css";
+@import "./theme-palettes.css";
 
 :root {
+  --ok: #059669;
+  --warn: #b45309;
+  /* Status colours as foreground (error messages, overdue labels, "saved"
+     ticks). --ok / --warn / --danger are fill shades; these are the readable
+     text shades for the active mode (≥4.5:1 on bg/surface/surface-hover). */
+  --ok-text: #5ed2a1;
+  --warn-text: #ffb351;
+  --danger-text: #fe7065;
   /* Accent comes from data-accent (theme-accents.css); these are fallbacks
      for the first paint before the stored accent is applied. */
   --accent: #4f46e5;
   --accent-deep: #3f38c4;
+  --accent-text-dark: #b4bffe;
+  --accent-text-light: #412dce;
 
-  --bg: #0f1117;
-  --surface: #1a1d27;
-  --surface-hover: #222632;
-  --border: #2a2e3a;
-  --text: #e4e6eb;
-  --text-muted: #8b8f9a;
-  --danger: #ef4444;
-  --danger-hover: #f87171;
+  /* Todos-page plan horizons (see lib/plan.ts). Mid-tone hues that work as
+     dots and borders in both modes; labels mix them with --text for
+     readable ink, and tints mix them with transparent. */
+  --horizon-due: var(--warn);
+  --horizon-next: var(--accent);
+  --horizon-week: #0d9488;
+  --horizon-nextWeek: #0891b2;
+  --horizon-month: #8b5cf6;
+  --horizon-nextMonth: #3b82f6;
+  --horizon-later: #64748b;
+  --horizon-someday: #a8a29e;
+  --horizon-unplanned: #a8a29e;
+  /* Favourite star. */
+  --favorite: #d97706;
+
+  /* Paper-style neutrals: warm off-white with near-black ink; dark mode is
+     warm charcoal rather than blue-black. The sidebar gets its own (darker)
+     background so it reads as a separate zone from the content area. */
+  --bg: #1b1917;
+  --sidebar-bg: #141210;
+  --surface: #262320;
+  --surface-hover: #2f2b27;
+  --border: #3a3531;
+  --text: #e6e1d8;
+  --text-muted: #9b9489;
+  --danger: #e5534b;
+  --danger-hover: #f0736c;
   --radius: 12px;
   --radius-sm: 8px;
-  --overlay: rgba(0, 0, 0, 0.6);
-  --shadow: rgba(0, 0, 0, 0.3);
-  --surface-tint: rgba(255, 255, 255, 0.06);
-  --surface-tint-hover: rgba(255, 255, 255, 0.1);
+  --overlay: rgba(12, 10, 8, 0.6);
+  --shadow: rgba(0, 0, 0, 0.35);
+  --surface-tint: rgba(230, 225, 216, 0.06);
+  --surface-tint-hover: rgba(230, 225, 216, 0.1);
 
   /* Accent-derived — these track whatever --accent the theme sets. */
   --accent-hover: color-mix(in srgb, var(--accent) 72%, white);
   --accent-subtle: color-mix(in srgb, var(--accent) 16%, transparent);
   --accent-subtler: color-mix(in srgb, var(--accent) 10%, transparent);
   --accent-subtle-strong: color-mix(in srgb, var(--accent) 26%, transparent);
+
+  /* Accent as foreground (links, active labels, icon buttons). Use these, not
+     --accent, for anything read on a neutral surface — --accent is tuned for
+     fills under white text and is unreadable as text in dark mode. */
+  --accent-text: var(--accent-text-dark);
+  --accent-text-hover: color-mix(in srgb, var(--accent-text) 70%, white);
+  /* Text selection: a fill-based tint, lighter in light mode, so --text keeps
+     4.5:1 on it. */
+  --selection: color-mix(in srgb, var(--accent) 30%, transparent);
+  /* Markdown code blocks stay dark (#0d1117, #e6edf3 text) in both modes,
+     so they get their own opaque selection rather than --selection. */
+  --code-selection: color-mix(in srgb, var(--accent) 50%, #0d1117);
+
+  /* Native UI (scrollbars, date pickers, checkboxes) follows the mode too —
+     applyMode() only sets this inline for an explicit choice, not 'system'. */
+  color-scheme: dark;
+  accent-color: var(--accent);
 }
 
 /* Light neutrals. The accent itself still comes from data-accent; only the
@@ -33,36 +80,52 @@
    tokens are accent-mixed-with-transparent in :root, so they hold in both modes. */
 @media (prefers-color-scheme: light) {
   :root:not([data-theme="dark"]) {
-    --bg: #f8f9fb;
+    --bg: #f7f6f2;
+    --sidebar-bg: #efeee8;
     --surface: #ffffff;
-    --surface-hover: #f0f1f4;
-    --border: #d8dbe3;
-    --text: #1a1d27;
-    --text-muted: #6b7084;
-    --danger: #dc2626;
-    --danger-hover: #b91c1c;
-    --overlay: rgba(0, 0, 0, 0.4);
-    --shadow: rgba(0, 0, 0, 0.1);
-    --surface-tint: rgba(0, 0, 0, 0.04);
-    --surface-tint-hover: rgba(0, 0, 0, 0.07);
+    --surface-hover: #f2f1eb;
+    --border: #e0dfd7;
+    --text: #2b2925;
+    --text-muted: #6b655b;
+    --danger: #c9302c;
+    --danger-hover: #a3221f;
+    --danger-text: #b71a1b;
+    --ok-text: #057451;
+    --warn-text: #924102;
+    --overlay: rgba(43, 41, 37, 0.4);
+    --shadow: rgba(60, 50, 30, 0.12);
+    --surface-tint: rgba(43, 41, 37, 0.05);
+    --surface-tint-hover: rgba(43, 41, 37, 0.08);
     --accent-hover: color-mix(in srgb, var(--accent) 84%, black);
+    --accent-text: var(--accent-text-light);
+    --accent-text-hover: color-mix(in srgb, var(--accent-text) 80%, black);
+    --selection: color-mix(in srgb, var(--accent) 16%, transparent);
+    color-scheme: light;
   }
 }
 
 :root[data-theme="light"] {
-  --bg: #f8f9fb;
+  --bg: #f7f6f2;
+  --sidebar-bg: #efeee8;
   --surface: #ffffff;
-  --surface-hover: #f0f1f4;
-  --border: #d8dbe3;
-  --text: #1a1d27;
-  --text-muted: #6b7084;
-  --danger: #dc2626;
-  --danger-hover: #b91c1c;
-  --overlay: rgba(0, 0, 0, 0.4);
-  --shadow: rgba(0, 0, 0, 0.1);
-  --surface-tint: rgba(0, 0, 0, 0.04);
-  --surface-tint-hover: rgba(0, 0, 0, 0.07);
+  --surface-hover: #f2f1eb;
+  --border: #e0dfd7;
+  --text: #2b2925;
+  --text-muted: #6b655b;
+  --danger: #c9302c;
+  --danger-hover: #a3221f;
+  --danger-text: #b71a1b;
+  --ok-text: #057451;
+  --warn-text: #924102;
+  --overlay: rgba(43, 41, 37, 0.4);
+  --shadow: rgba(60, 50, 30, 0.12);
+  --surface-tint: rgba(43, 41, 37, 0.05);
+  --surface-tint-hover: rgba(43, 41, 37, 0.08);
   --accent-hover: color-mix(in srgb, var(--accent) 84%, black);
+  --accent-text: var(--accent-text-light);
+  --accent-text-hover: color-mix(in srgb, var(--accent-text) 80%, black);
+  --selection: color-mix(in srgb, var(--accent) 16%, transparent);
+  color-scheme: light;
 }
 
 * {
@@ -75,6 +138,20 @@ html {
   overflow-x: hidden;
   height: 100%;
   -webkit-text-size-adjust: 100%;
+  /* Feel like an installed app on touch screens: the interface scrolls but
+     never zooms (no double-tap or pinch zoom, no tap delay) and tapped
+     controls don't flash grey.
+     touch-action is not inherited, but an element's effective value is the
+     intersection with its ancestors', so the root covers the whole app.
+     Images keep pinch-zoom through the lightbox, which handles it itself. */
+  touch-action: pan-x pan-y;
+  -webkit-tap-highlight-color: transparent;
+  /* Block the browser's two-finger-swipe back/forward navigation: nothing in
+     the app scrolls horizontally at the root, so a touchpad swipe would
+     otherwise chain to the viewport and navigate history. Set on both html
+     and body — Chrome propagated this to the viewport from body until 140;
+     Chrome 140+ and other browsers take it from the root element. */
+  overscroll-behavior-x: none;
 }
 
 body {
@@ -85,7 +162,13 @@ body {
   line-height: 1.5;
   min-height: 100vh;
   min-height: 100dvh;
+  /* Contain horizontal overflow without becoming a scroll container: `hidden`
+     would make body the scrollport for every position: sticky descendant
+     (the sidebar), and body itself never scrolls — the viewport does. `clip`
+     clips without that side effect; Safari 15 lacks it and keeps `hidden`. */
   overflow-x: hidden;
+  overflow-x: clip;
+  overscroll-behavior-x: none;
   -webkit-overflow-scrolling: touch;
   padding: env(safe-area-inset-top) env(safe-area-inset-right)
     env(safe-area-inset-bottom) env(safe-area-inset-left);
@@ -93,7 +176,9 @@ body {
 
 #app {
   width: 100%;
+  /* Same as body above: clip, not a scroll container. */
   overflow-x: hidden;
+  overflow-x: clip;
   position: relative;
   display: flex;
   flex-direction: column;
@@ -106,13 +191,24 @@ button {
   font-family: inherit;
 }
 
+::selection {
+  background: var(--selection);
+  color: var(--text);
+}
+
+pre::selection,
+pre ::selection {
+  background: var(--code-selection);
+  color: #e6edf3;
+}
+
 a {
-  color: var(--accent);
+  color: var(--accent-text);
   text-decoration: none;
 }
 
 a:hover {
-  color: var(--accent-hover);
+  color: var(--accent-text-hover);
 }
 
 @media (max-width: 600px) {
@@ -140,8 +236,147 @@ a:hover {
 @media (pointer: coarse), (max-width: 600px) {
   input:not([type="checkbox"]):not([type="radio"]):not([type="file"]),
   textarea,
-  select {
+  select,
+  [contenteditable="true"] {
     /* biome-ignore lint/complexity/noImportantStyles: Required to beat Svelte scoped selectors (.svelte-xxx) so the iOS zoom prevention floor is effective. See comment above. */
     font-size: 16px !important;
   }
+}
+
+:focus-visible {
+  outline: 2px solid var(--accent-text);
+  outline-offset: 3px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    /* biome-ignore lint/complexity/noImportantStyles: Respect reduced motion despite component animation rules. */
+    animation-duration: 0.01ms !important;
+    /* biome-ignore lint/complexity/noImportantStyles: Respect reduced motion despite component transition rules. */
+    transition-duration: 0.01ms !important;
+    /* biome-ignore lint/complexity/noImportantStyles: User motion preference takes precedence over smooth scrolling. */
+    scroll-behavior: auto !important;
+  }
+}
+
+/* A link from one item's text to another item (lib/item-links.ts). Shown as
+   a chip so it reads as "a thing in this app", not a web link. Global
+   because it appears in rendered markdown and in the visual editor. */
+a.item-link {
+  display: inline;
+  padding: 0.08em 0.45em;
+  border: 1px solid var(--border);
+  border-radius: 0.45em;
+  background: var(--accent-subtle);
+  color: var(--accent-text);
+  font-weight: 500;
+  text-decoration: none;
+  cursor: pointer;
+  -webkit-box-decoration-break: clone;
+  box-decoration-break: clone;
+}
+a.item-link:hover {
+  border-color: var(--accent-text);
+  text-decoration: none;
+}
+a.item-link.missing {
+  background: transparent;
+  color: var(--text-muted);
+  text-decoration: line-through;
+  cursor: default;
+}
+a.item-link.ProseMirror-selectednode {
+  outline: 2px solid var(--accent-text);
+  outline-offset: 1px;
+}
+
+/* The preview of a web link written alone on its line (lib/link-preview.ts).
+   Global because it appears in rendered markdown and in the visual editor. */
+a.link-preview {
+  display: flex;
+  align-items: stretch;
+  max-width: 34rem;
+  margin: 0.35rem 0;
+  overflow: hidden;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+  color: var(--text);
+  font-style: normal;
+  text-decoration: none;
+  cursor: pointer;
+}
+a.link-preview:hover {
+  border-color: var(--accent-text);
+  /* biome-ignore lint/complexity/noImportantStyles: Rendered text underlines its links on hover with a more specific rule; a card must not underline all of its text. */
+  text-decoration: none !important;
+}
+.link-preview-text {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 0.15rem;
+  min-width: 0;
+  padding: 0.55rem 0.75rem;
+}
+.link-preview-site {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+  color: var(--text-muted);
+  font-size: 0.72rem;
+}
+.link-preview-favicon {
+  flex-shrink: 0;
+  width: 14px;
+  height: 14px;
+  border-radius: 3px;
+}
+.link-preview-host,
+.link-preview-title {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.link-preview-title {
+  color: var(--text);
+  font-size: 0.88rem;
+  font-weight: 600;
+  line-height: 1.35;
+}
+.link-preview-desc {
+  display: -webkit-box;
+  overflow: hidden;
+  color: var(--text-muted);
+  font-size: 0.78rem;
+  line-height: 1.4;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
+}
+.link-preview-image {
+  flex-shrink: 0;
+  width: 7rem;
+  min-height: 4.5rem;
+  max-height: 6.5rem;
+  object-fit: cover;
+  border-left: 1px solid var(--border);
+}
+@media (max-width: 480px) {
+  .link-preview-image {
+    width: 4.5rem;
+  }
+}
+/* In rendered text the card stands in for the address it previews; the line
+   break after it would only add a blank line under the card. */
+a[data-link-preview="shown"],
+a.link-preview + br {
+  display: none;
+}
+/* In the visual editor the address stays editable and the card sits under
+   its paragraph. */
+.link-preview-slot {
+  margin: -0.15rem 0 0.4rem;
 }

@@ -3,6 +3,8 @@
   import {
     captureImage,
     captureNote,
+    captureSharedFile,
+    type SharedLink,
     captureVoice,
     type CaptureMode,
     type CaptureRecord,
@@ -13,10 +15,19 @@
     formatDuration,
     getConfig,
     getHistory,
+    loadKnownTags,
     pendingCount,
     removeRecord,
     startConnect,
   } from './store';
+  import { bookmarkUrlFromText } from '../lib/capture-detect';
+  import {
+    consumeSharedFiles,
+    discardSharedFiles,
+    listSharedFiles,
+    SHARE_CACHE,
+    type SharedEntry,
+  } from '../lib/share-target';
   import {
     type Accent,
     ACCENT_LABELS,
@@ -27,6 +38,15 @@
     type Mode,
   } from './theme';
   import StagingBadge from '../components/StagingBadge.svelte';
+  import TagSuggest from '../components/tags/TagSuggest.svelte';
+  import type { TagCount } from '../lib/tags';
+
+  // File Handling API ("Open with Inbox RS" on desktop Chromium).
+  type LaunchQueue = {
+    setConsumer: (
+      consumer: (params: { files: FileSystemFileHandle[] }) => void,
+    ) => void;
+  };
 
   type BeforeInstallPromptEvent = Event & {
     prompt: () => Promise<void>;
@@ -34,11 +54,35 @@
   };
 
   let mode = $state<CaptureMode>('note');
-  let noteText = $state('');
-  let noteField = $state<HTMLTextAreaElement | null>(null);
+  let captureText = $state('');
+  // Set when the share sheet handed us a link: its title is kept apart from
+  // the composer so the capture becomes a titled bookmark, not a note.
+  let sharedLink = $state<SharedLink | null>(null);
+  // `#words` typed in a one-line note become its tags, as in the main app.
+  // Text that was shared, pasted or dropped in is content (a tweet has
+  // hashtags of its own) and is saved as it reads. Emptying the field
+  // starts over.
+  let foreignText = $state(false);
+  $effect(() => {
+    if (!captureText) foreignText = false;
+  });
+  let textField = $state<HTMLTextAreaElement | null>(null);
+  // The tags already in use, suggested while a `#word` is typed. Only a
+  // note typed on one line is read for tags, so only then are they offered.
+  let knownTags = $state<TagCount[]>([]);
+  const suggestingTags = $derived(
+    mode === 'note' && !foreignText && !/[\r\n]/.test(captureText.trim()),
+  );
   let history = $state<CaptureRecord[]>([]);
   let status = $state('');
   let syncing = $state(false);
+  let syncAgain = false;
+  // Files a POST share stashed. The worker can't tell an OS share from a
+  // cross-origin form post (Sec-Fetch-* never reaches it), so these wait
+  // for a tap, like shared text does — nothing is saved on a stranger's
+  // say-so. They stay in the cache until saved or discarded, so a reload or
+  // a failed save keeps them.
+  let sharedFiles = $state<SharedEntry[]>([]);
 
   let connectedAddress = $state('');
   let userAddress = $state('');
@@ -68,7 +112,7 @@
   const pending = $derived(pendingCount(history));
   const canSend = $derived(
     mode === 'note'
-      ? noteText.trim() !== ''
+      ? captureText.trim() !== ''
       : mode === 'voice'
         ? recordedBlob !== null
         : selectedFile !== null,
@@ -85,7 +129,25 @@
     history = getHistory();
     isIos = /iphone|ipad|ipod/i.test(navigator.userAgent);
     status = idleStatus();
-    void syncNow();
+    void loadKnownTags((tags) => (knownTags = tags), config);
+    // Files from a POST share (stashed by the service worker) are offered
+    // for saving; existing captures sync regardless, and a pickup failure
+    // must outlive that sync's status line.
+    void receiveSharedFiles().then(async (ok) => {
+      await syncNow();
+      if (!ok) status = 'Could not read the shared file';
+    });
+    const launchQueue = (window as Window & { launchQueue?: LaunchQueue })
+      .launchQueue;
+    launchQueue?.setConsumer(({ files }) => {
+      void (async () => {
+        for (const handle of files) {
+          await captureSharedFile(await handle.getFile());
+        }
+        if (files.length > 0) afterFilesCaptured();
+        await syncNow();
+      })().catch(reportFileError);
+    });
 
     // Web Share Target: the OS share sheet lands here as
     // /capture/?title=…&text=…&url=…. Prefill the note composer and scrub the
@@ -93,18 +155,30 @@
     // never collide with the OAuth callback (access_token/error), which
     // finishConnectFromRedirect has already consumed above.
     const shareParams = new URLSearchParams(window.location.search);
-    const sharedParts = [
-      shareParams.get('title'),
-      shareParams.get('text'),
-      shareParams.get('url'),
-    ].filter((part): part is string => !!part?.trim());
+    // A shared link usually arrives as `url` (some apps put it in `text`
+    // instead). Prefill only the URL so it captures as a bookmark; the
+    // title rides along separately. Anything else is prefilled verbatim.
+    const sharedUrl =
+      bookmarkUrlFromText((shareParams.get('url') ?? '').trim()) ??
+      bookmarkUrlFromText((shareParams.get('text') ?? '').trim());
+    const sharedParts = sharedUrl
+      ? [sharedUrl]
+      : [
+          shareParams.get('title'),
+          shareParams.get('text'),
+          shareParams.get('url'),
+        ].filter((part): part is string => !!part?.trim());
     if (sharedParts.length > 0) {
       mode = 'note';
-      noteText = noteText
-        ? `${noteText}\n${sharedParts.join('\n')}`
+      if (sharedUrl) {
+        sharedLink = { url: sharedUrl, title: shareParams.get('title') ?? '' };
+      }
+      captureText = captureText
+        ? `${captureText}\n${sharedParts.join('\n')}`
         : sharedParts.join('\n');
+      foreignText = true;
       window.history.replaceState(null, '', window.location.pathname);
-      requestAnimationFrame(() => noteField?.focus());
+      requestAnimationFrame(() => textField?.focus());
     }
 
     // Drive the app height from the *visual* viewport so the layout shrinks when
@@ -141,6 +215,56 @@
     };
   });
 
+  async function shareCache(): Promise<Cache | null> {
+    if (!('caches' in window) || !(await caches.has(SHARE_CACHE))) return null;
+    return caches.open(SHARE_CACHE);
+  }
+
+  async function receiveSharedFiles(): Promise<boolean> {
+    try {
+      const cache = await shareCache();
+      sharedFiles = cache ? await listSharedFiles(cache) : [];
+      return true;
+    } catch (error) {
+      console.error('Could not read the shared file', error);
+      return false;
+    }
+  }
+
+  // Both act only on what the banner showed; a file stashed since waits
+  // for its own confirmation.
+  async function saveSharedFiles() {
+    const keys = sharedFiles.map((e) => e.key);
+    try {
+      const cache = await shareCache();
+      if (cache) await consumeSharedFiles(cache, captureSharedFile, keys);
+      afterFilesCaptured();
+      await syncNow();
+    } catch (error) {
+      reportFileError(error);
+    }
+    // Whatever is still stashed (nothing, the failed file and those after
+    // it, or new arrivals) is what the banner should offer.
+    await receiveSharedFiles();
+  }
+
+  async function discardShared() {
+    const keys = sharedFiles.map((e) => e.key);
+    const cache = await shareCache();
+    if (cache) await discardSharedFiles(cache, keys);
+    await receiveSharedFiles();
+  }
+
+  function afterFilesCaptured() {
+    history = getHistory();
+    status = navigator.onLine ? 'Saved ✓' : 'Saved offline';
+  }
+
+  function reportFileError(error: unknown) {
+    console.error('Could not capture the shared file', error);
+    status = 'Could not save the shared file';
+  }
+
   function idleStatus(): string {
     if (!connectedAddress) return 'Not connected';
     const p = pendingCount();
@@ -149,26 +273,35 @@
 
   async function send() {
     if (!canSend) return;
+    let tagged = '';
     if (mode === 'note') {
-      captureNote(noteText);
-      noteText = '';
+      const record = captureNote(captureText, sharedLink ?? undefined, {
+        readTags: !foreignText,
+      });
+      tagged = (record.item.tags ?? []).map((tag) => ` #${tag}`).join('');
+      sharedLink = null;
       // Refocus synchronously (still within the tap gesture) so the keyboard
       // stays up for rapid write → send → write entry.
-      noteField?.focus();
+      textField?.focus();
     } else if (mode === 'voice' && recordedBlob) {
-      await captureVoice(recordedBlob, recordDuration);
+      await captureVoice(recordedBlob, recordDuration, captureText);
       clearVoice();
     } else if (mode === 'image' && selectedFile) {
-      await captureImage(selectedFile);
+      await captureImage(selectedFile, captureText);
       clearImage();
     }
+    captureText = '';
     history = getHistory();
-    status = navigator.onLine ? 'Saved ✓' : 'Saved offline';
+    status = `${navigator.onLine ? 'Saved ✓' : 'Saved offline'}${tagged}`;
     await syncNow();
   }
 
   async function syncNow() {
-    if (syncing) return;
+    if (syncing) {
+      // A capture queued mid-flush isn't in that batch; go again after it.
+      syncAgain = true;
+      return;
+    }
     const config = getConfig();
     if (!config?.href || !config.token) {
       history = getHistory();
@@ -186,6 +319,10 @@
       status = error instanceof Error ? error.message : 'Sync failed';
     } finally {
       syncing = false;
+    }
+    if (syncAgain) {
+      syncAgain = false;
+      await syncNow();
     }
   }
 
@@ -268,6 +405,7 @@
   }
   function disconnect() {
     clearConfig();
+    knownTags = [];
     connectedAddress = '';
     status = 'Disconnected';
   }
@@ -305,6 +443,26 @@
       event.preventDefault();
       void send();
     }
+  }
+
+  async function pasteFromClipboard() {
+    try {
+      const pasted = await navigator.clipboard.readText();
+      if (!pasted) {
+        status = 'Clipboard is empty';
+        return;
+      }
+      captureText = appendText(captureText, pasted);
+      foreignText = true;
+      textField?.focus();
+      status = 'Pasted ✓';
+    } catch {
+      status = 'Clipboard access was denied';
+    }
+  }
+
+  function appendText(current: string, pasted: string): string {
+    return current ? `${current}\n${pasted}` : pasted;
   }
 
   const STATUS_LABEL: Record<DeliveryStatus, string> = {
@@ -358,6 +516,18 @@
     </div>
   </header>
 
+  {#if sharedFiles.length > 0}
+    <div class="share-banner" role="status">
+      <span>
+        {sharedFiles.length === 1
+          ? sharedFiles[0].file.name
+          : `${sharedFiles.length} shared files`}
+      </span>
+      <button class="ghost small" type="button" onclick={saveSharedFiles}>Save to inbox</button>
+      <button class="ghost small" type="button" onclick={discardShared}>Discard</button>
+    </div>
+  {/if}
+
   <div class="modes" role="group" aria-label="Capture mode">
     <button class="seg" type="button" aria-pressed={mode === 'note'} onclick={() => (mode = 'note')}>
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
@@ -386,17 +556,7 @@
   </div>
 
   <section class="surface">
-    {#if mode === 'note'}
-      <textarea
-        class="field"
-        bind:this={noteField}
-        bind:value={noteText}
-        use:autofocus
-        onkeydown={onNoteKey}
-        placeholder="Jot it down…"
-        aria-label="Note text"
-      ></textarea>
-    {:else if mode === 'voice'}
+    {#if mode === 'voice'}
       <div class="pad">
         {#if recording}
           <button class="record recording" type="button" onclick={stopRecording} aria-label="Stop recording">
@@ -426,7 +586,7 @@
           {#if recordError}<p class="pad-line error">{recordError}</p>{/if}
         {/if}
       </div>
-    {:else}
+    {:else if mode === 'image'}
       <!--
         A <label> opening a visually-hidden (not display:none) input is the only
         approach that reliably triggers the native picker in every browser —
@@ -457,6 +617,33 @@
       </div>
     {/if}
 
+    <div class:text-composer={mode === 'note'} class:attachment-composer={mode !== 'note'}>
+      <textarea
+        class:field={mode === 'note'}
+        class:attachment-field={mode !== 'note'}
+        bind:this={textField}
+        bind:value={captureText}
+        use:autofocus
+        onkeydown={onNoteKey}
+        onpaste={() => (foreignText = true)}
+        oninput={(e) => {
+          if (e instanceof InputEvent && e.inputType === 'insertFromDrop') foreignText = true;
+        }}
+        placeholder={mode === 'note' ? 'Jot it down…' : 'Add some text…'}
+        aria-label="Capture text"
+      ></textarea>
+      <button class="paste" type="button" onclick={pasteFromClipboard}>Paste</button>
+    </div>
+    <div class="tag-offers">
+      <TagSuggest
+        inline
+        input={textField ?? undefined}
+        bind:value={captureText}
+        known={knownTags}
+        enabled={suggestingTags}
+      />
+    </div>
+
     <button class="send" type="button" onclick={send} disabled={!canSend}>
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
         <title>Send</title>
@@ -486,7 +673,7 @@
       <ul class="rec-list">
         {#each history as rec (rec.id)}
           <li class="rec rec-{rec.status}">
-            <span class="rec-mode">{rec.mode === 'note' ? 'Note' : rec.mode === 'voice' ? 'Voice' : 'Image'}</span>
+            <span class="rec-mode">{rec.mode === 'note' ? 'Note' : rec.mode === 'voice' ? 'Voice' : rec.mode === 'file' ? 'File' : 'Image'}</span>
             <div class="rec-main">
               <p class="rec-preview">{rec.preview}</p>
               <p class="rec-meta">
@@ -521,7 +708,7 @@
       {:else}
         <form class="connect-form" onsubmit={(e) => { e.preventDefault(); void connect(); }}>
           <input bind:value={userAddress} type="text" placeholder="user@storage.example" aria-label="remoteStorage address" />
-          <button class="ghost" type="submit" disabled={!userAddress.trim()}>Connect</button>
+          <button class="ghost" type="submit" disabled={!userAddress.trim()}>Connect storage</button>
         </form>
       {/if}
     </section>
@@ -619,7 +806,7 @@
     border-radius: 0.7rem;
   }
   .icon-btn:focus-visible {
-    outline: 3px solid var(--accent);
+    outline: 3px solid var(--accent-text);
     outline-offset: 2px;
   }
   .badge {
@@ -638,6 +825,23 @@
     display: flex;
     align-items: center;
     justify-content: center;
+  }
+
+  .share-banner {
+    display: flex;
+    align-items: center;
+    gap: 0.6rem;
+    padding: 0.6rem 0.9rem;
+    border: 1px solid var(--line);
+    border-radius: 12px;
+    background: var(--surface);
+  }
+  .share-banner span {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
 
   .modes {
@@ -666,7 +870,7 @@
     height: 1.4rem;
   }
   .seg:focus-visible {
-    outline: 3px solid var(--accent);
+    outline: 3px solid var(--accent-text);
     outline-offset: 2px;
   }
   .seg[aria-pressed='true'] {
@@ -695,6 +899,31 @@
     resize: none;
     min-height: 0;
   }
+  .text-composer {
+    position: relative;
+    flex: 1;
+    min-height: 0;
+    display: flex;
+  }
+  .text-composer .field {
+    padding-bottom: 4.5rem;
+  }
+  .paste {
+    position: absolute;
+    right: 1rem;
+    bottom: 1rem;
+    min-height: 2.75rem;
+    padding: 0 1rem;
+    border: 1px solid var(--line);
+    border-radius: 999px;
+    background: var(--seg);
+    color: var(--ink);
+    font-weight: 750;
+  }
+  .paste:focus-visible {
+    outline: 3px solid var(--accent-text);
+    outline-offset: 2px;
+  }
   .field::placeholder {
     color: var(--ink-faint);
   }
@@ -718,6 +947,38 @@
     padding: 1.5rem;
     min-height: 0;
   }
+  /* The shared suggestion row, in this app's colours. */
+  .tag-offers {
+    --border: var(--line);
+    --text-muted: var(--ink-faint);
+    color: var(--ink-soft);
+  }
+  .tag-offers :global(.suggest.inline) {
+    padding-inline: 0;
+    border-top: none;
+  }
+  .attachment-composer {
+    position: relative;
+    width: 100%;
+    flex: none;
+  }
+  .attachment-field {
+    display: block;
+    width: 100%;
+    min-height: 6.5rem;
+    padding: 0.9rem 5.5rem 0.9rem 1rem;
+    border: 1px solid var(--line);
+    border-radius: 1rem;
+    background: var(--bg);
+    font-size: 1rem;
+    line-height: 1.4;
+    resize: none;
+  }
+  .attachment-field:focus-visible {
+    outline: none;
+    border-color: var(--accent);
+    box-shadow: 0 0 0 3px var(--accent-tint);
+  }
   .pad-line {
     color: var(--ink-soft);
     font-weight: 600;
@@ -728,7 +989,7 @@
     color: var(--ink);
   }
   .pad-line.error {
-    color: #b3402f;
+    color: var(--danger-text);
   }
   .record {
     width: 6rem;
@@ -747,7 +1008,7 @@
     height: 2.4rem;
   }
   .record:focus-visible {
-    outline: 3px solid var(--accent);
+    outline: 3px solid var(--accent-text);
     outline-offset: 3px;
   }
   .record.recording {
@@ -893,16 +1154,16 @@
     margin-top: 2px;
   }
   .rec-err {
-    color: #b3402f;
+    color: var(--danger-text);
   }
   .chip {
     font-weight: 700;
   }
   .chip-synced {
-    color: var(--accent);
+    color: var(--accent-text);
   }
   .chip-failed {
-    color: #b3402f;
+    color: var(--danger-text);
   }
 
   .settings-block {

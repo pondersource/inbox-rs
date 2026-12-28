@@ -1,7 +1,10 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
+  canDownloadImages,
+  canFetchArticles,
   DEFAULT_SOCKETHUB_ENDPOINT,
   fetchLinkMetadata,
+  fetchSockethubInfo,
   normalizeMetadata,
 } from './link-metadata';
 
@@ -144,6 +147,105 @@ describe('normalizeMetadata', () => {
   });
 });
 
+describe('fetchSockethubInfo', () => {
+  it('reads server and platform API versions from the service descriptor', async () => {
+    const fetchMock = vi.fn().mockResolvedValue({
+      ok: true,
+      json: () =>
+        Promise.resolve({
+          name: 'sockethub',
+          apiVersion: 5,
+          platforms: [
+            { id: 'metadata', apiVersion: 5 },
+            { id: 'caldav', apiVersion: 5 },
+          ],
+        }),
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    await expect(
+      fetchSockethubInfo('https://relay.example/sockethub-http'),
+    ).resolves.toEqual({
+      name: 'sockethub',
+      apiVersion: 5,
+      platforms: [
+        { id: 'metadata', apiVersion: 5 },
+        { id: 'caldav', apiVersion: 5 },
+      ],
+    });
+    expect(fetchMock).toHaveBeenCalledWith(
+      'https://relay.example/sockethub-http',
+      expect.objectContaining({ headers: { Accept: 'application/json' } }),
+    );
+  });
+
+  it('returns null for servers that do not report API information', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ ok: false }));
+    await expect(fetchSockethubInfo()).resolves.toBeNull();
+  });
+
+  it('returns null for a malformed service descriptor', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockResolvedValue({
+        ok: true,
+        json: () =>
+          Promise.resolve({
+            name: 'sockethub',
+            apiVersion: '5',
+            platforms: [],
+          }),
+      }),
+    );
+    await expect(fetchSockethubInfo()).resolves.toBeNull();
+  });
+
+  it('drops malformed platform entries', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockResolvedValue({
+        ok: true,
+        json: () =>
+          Promise.resolve({
+            name: 'sockethub',
+            apiVersion: 5,
+            platforms: [
+              { id: 'metadata', apiVersion: 5 },
+              { id: 'caldav' },
+              null,
+            ],
+          }),
+      }),
+    );
+    await expect(fetchSockethubInfo()).resolves.toEqual({
+      name: 'sockethub',
+      apiVersion: 5,
+      platforms: [{ id: 'metadata', apiVersion: 5 }],
+    });
+  });
+
+  it('aborts a descriptor request after five seconds', async () => {
+    vi.useFakeTimers();
+    const fetchMock = vi.fn(
+      (_url: string, init?: RequestInit) =>
+        new Promise((_resolve, reject) => {
+          init?.signal?.addEventListener('abort', () =>
+            reject(new DOMException('Aborted', 'AbortError')),
+          );
+        }),
+    );
+    vi.stubGlobal('fetch', fetchMock);
+
+    const rejection = expect(fetchSockethubInfo()).rejects.toMatchObject({
+      name: 'AbortError',
+    });
+    await vi.advanceTimersByTimeAsync(5_000);
+    await rejection;
+    expect(fetchMock.mock.calls[0]?.[1]?.signal).toBeInstanceOf(AbortSignal);
+    vi.useRealTimers();
+  });
+});
+
 function ndjsonResponse(lines: unknown[], status = 200) {
   return {
     ok: status >= 200 && status < 300,
@@ -232,5 +334,78 @@ describe('fetchLinkMetadata', () => {
   it('resolves null on an empty response body', async () => {
     vi.stubGlobal('fetch', vi.fn().mockResolvedValue(ndjsonResponse([])));
     await expect(fetchLinkMetadata('https://x')).resolves.toBeNull();
+  });
+});
+
+describe('canDownloadImages', () => {
+  const info = (ids: string[]) => ({
+    ok: true,
+    json: () =>
+      Promise.resolve({
+        name: 'sockethub',
+        apiVersion: 5,
+        platforms: ids.map((id) => ({ id, apiVersion: 1 })),
+      }),
+  });
+
+  it('asks a server once and remembers what it reports', async () => {
+    const fetchMock = vi.fn().mockResolvedValue(info(['metadata', 'media']));
+    vi.stubGlobal('fetch', fetchMock);
+    const endpoint = 'https://with-media.example/sockethub-http';
+    await expect(canDownloadImages(endpoint)).resolves.toBe(true);
+    await expect(canDownloadImages(endpoint)).resolves.toBe(true);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('remembers a server that reports no media platform', async () => {
+    const fetchMock = vi.fn().mockResolvedValue(info(['metadata']));
+    vi.stubGlobal('fetch', fetchMock);
+    const endpoint = 'https://no-media.example/sockethub-http';
+    await expect(canDownloadImages(endpoint)).resolves.toBe(false);
+    await expect(canDownloadImages(endpoint)).resolves.toBe(false);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('asks again after an error status or a network failure', async () => {
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce({ ok: false, status: 503 })
+      .mockRejectedValueOnce(new TypeError('Failed to fetch'))
+      .mockResolvedValue(info(['media']));
+    vi.stubGlobal('fetch', fetchMock);
+    const endpoint = 'https://recovering.example/sockethub-http';
+    await expect(canDownloadImages(endpoint)).resolves.toBe(false);
+    await expect(canDownloadImages(endpoint)).resolves.toBe(false);
+    await expect(canDownloadImages(endpoint)).resolves.toBe(true);
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+  });
+
+  it('answers for the article platform from the same reply', async () => {
+    const fetchMock = vi.fn().mockResolvedValue(info(['metadata', 'article']));
+    vi.stubGlobal('fetch', fetchMock);
+    const endpoint = 'https://with-article.example/sockethub-http';
+    await expect(canFetchArticles(endpoint)).resolves.toBe(true);
+    await expect(canDownloadImages(endpoint)).resolves.toBe(false);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('asks again after an hour, as a server gains platforms when upgraded', async () => {
+    vi.useFakeTimers();
+    try {
+      const fetchMock = vi
+        .fn()
+        .mockResolvedValueOnce(info(['metadata']))
+        .mockResolvedValue(info(['metadata', 'article']));
+      vi.stubGlobal('fetch', fetchMock);
+      const endpoint = 'https://upgraded.example/sockethub-http';
+      await expect(canFetchArticles(endpoint)).resolves.toBe(false);
+      vi.advanceTimersByTime(59 * 60 * 1000);
+      await expect(canFetchArticles(endpoint)).resolves.toBe(false);
+      vi.advanceTimersByTime(2 * 60 * 1000);
+      await expect(canFetchArticles(endpoint)).resolves.toBe(true);
+      expect(fetchMock).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

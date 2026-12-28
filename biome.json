@@ -7,7 +7,11 @@
   },
   "files": {
     "ignoreUnknown": false,
-    "includes": ["**", "!packages/web/public/atomic-sdk"]
+    "includes": [
+      "**",
+      "!packages/rs-module/src/vendor/rs-migrate.ts",
+      "!packages/web/public/atomic-sdk"
+    ]
   },
   "html": {
     "experimentalFullSupportEnabled": true

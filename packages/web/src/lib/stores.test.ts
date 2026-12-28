@@ -2,6 +2,7 @@
 
 import { get } from 'svelte/store';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { cardDraftKey, createCardDraft, writeCardDraft } from './card-draft';
 
 // Mock the RS module to prevent RemoteStorage initialization side effects
 const { mockFetchFileBlobUrl } = vi.hoisted(() => {
@@ -15,6 +16,9 @@ const { mockRs, mockInbox } = vi.hoisted(() => {
     getConfig: vi.fn().mockResolvedValue({}),
     getAllCollections: vi.fn().mockResolvedValue({}),
     getAllGroups: vi.fn().mockResolvedValue({}),
+    getAllColumnSets: vi.fn().mockResolvedValue({}),
+    storeColumnSet: vi.fn().mockResolvedValue(undefined),
+    removeColumnSet: vi.fn().mockResolvedValue(undefined),
     onChange: vi.fn(),
     store: vi.fn().mockResolvedValue(undefined),
     remove: vi.fn().mockResolvedValue(undefined),
@@ -26,6 +30,7 @@ const { mockRs, mockInbox } = vi.hoisted(() => {
     removeGroup: vi.fn().mockResolvedValue(undefined),
     setConfig: vi.fn().mockResolvedValue(undefined),
     getUserSettings: vi.fn().mockResolvedValue(undefined),
+    setUserSettings: vi.fn().mockResolvedValue(undefined),
   };
   const mockRs = {
     access: { claim: vi.fn() },
@@ -33,6 +38,7 @@ const { mockRs, mockInbox } = vi.hoisted(() => {
     on: vi.fn(),
     remote: {},
     startSync: vi.fn(),
+    disconnect: vi.fn(),
     inbox: mockInbox,
   };
   return { mockRs, mockInbox };
@@ -46,36 +52,58 @@ vi.mock('./rs', () => {
   };
 });
 
+const { mockFetchLinkMetadata } = vi.hoisted(() => ({
+  mockFetchLinkMetadata: vi.fn(),
+}));
+vi.mock('./link-metadata', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('./link-metadata')>()),
+  fetchLinkMetadata: mockFetchLinkMetadata,
+}));
+
 // Mock clean-for-storage
 vi.mock('./clean-for-storage', () => ({
   cleanForStorage: (x: any) => x,
 }));
 
 import type {
+  BookmarkItem,
   Collection,
   CollectionGroup,
+  ColumnSet,
   InboxItem,
 } from '@inbox-rs/rs-module';
+import { enrichBookmark } from './enrich';
 import {
   activeGroupIds,
   allTodos,
   appConfig,
+  archivedCollections,
+  archivedGroups,
+  authorizationRequired,
   blobUrls,
+  clearSessionVisibleTodos,
   collectionItems,
   collections,
   connected,
+  connectionStatus,
   createCollection,
   deleteCollection,
   deleteGroup,
   deleteItem,
   enableCollectionFilter,
+  explicitTodoPick,
+  favoriteCollectionIds,
   groupCollections,
   groups,
+  hiddenCollectionIds,
+  holdColumnSetMove,
   inactiveCollectionIds,
   items,
+  keepTodoVisible,
   loadFileBlobUrl,
   moveCollectionToGroup,
   moveItemToCollection,
+  moveStoredItemToDay,
   openTodos,
   orphanCollections,
   pendingMigrationCount,
@@ -85,15 +113,38 @@ import {
   reorderGroups,
   reorderTodosGlobal,
   reorderUnfiledTodos,
+  restoreItem,
+  sessionPinGeneration,
+  sessionVisibleTodoIds,
   setActiveGroupFilters,
+  setCollectionArchived,
+  setGroupArchived,
+  setItemArchived,
+  setItemPinned,
+  setItemPlan,
+  soleVisibleCollectionId,
+  soloCollectionFilter,
+  soloGroupFilter,
+  spliceIntoOrder,
+  storeArticleText,
   storeCollection,
+  storedColumnSets,
   storeGroup,
   storeItem,
+  syncedThisSession,
+  syncing,
   todoItems,
   toggleCollectionFilter,
+  toggleFavoriteCollection,
   toggleGroupFilter,
+  triageToTodo,
+  updateConfig,
+  updateItem,
+  updateUserSettings,
+  userAddress,
   userSettings,
   visibleGroupedCollections,
+  visibleOnCalendarTodos,
   visibleOpenTodos,
   visibleTodos,
 } from './stores';
@@ -135,6 +186,7 @@ function emitModuleChange(event: {
   origin?: string;
   newValue?: any;
   oldValue?: any;
+  lastCommonValue?: any;
 }) {
   if (onChangeHandler) onChangeHandler({ origin: 'remote', ...event });
 }
@@ -426,6 +478,448 @@ function makeLegacyVoiceMemo(id: string): InboxItem {
   } as unknown as InboxItem;
 }
 
+describe('archive operations', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    items.set({});
+    collections.set({});
+    groups.set({});
+    appConfig.set({});
+  });
+
+  it('archives and restores cards with a manual archive reason', async () => {
+    items.set({ t1: makeTodo('t1') });
+
+    await setItemArchived('t1', true);
+    expect(get(items).t1).toMatchObject({
+      archived: true,
+      archiveReason: 'manual',
+    });
+    expect(get(items).t1.archivedAt).toBeTruthy();
+
+    await setItemArchived('t1', false);
+    expect(get(items).t1.archived).toBeUndefined();
+    expect(get(items).t1.archivedAt).toBeUndefined();
+    expect(get(items).t1.archiveReason).toBeUndefined();
+  });
+
+  it('hides archived collections and exposes them for restoration', async () => {
+    groups.set({ g1: makeGroup('g1', ['c1']) });
+    collections.set({ c1: makeCollection('c1', 'g1') });
+    items.set({ t1: makeTodo('t1', { collectionId: 'c1' }) });
+
+    await setCollectionArchived('c1', true);
+    expect(get(groupCollections).g1).toEqual([]);
+    expect(get(visibleTodos)).toEqual([]);
+    expect(get(archivedCollections).map((collection) => collection.id)).toEqual(
+      ['c1'],
+    );
+
+    await setCollectionArchived('c1', false);
+    expect(get(groupCollections).g1.map((collection) => collection.id)).toEqual(
+      ['c1'],
+    );
+  });
+
+  it('hides archived groups as a unit without changing their children', async () => {
+    groups.set({ g1: makeGroup('g1', ['c1']) });
+    collections.set({ c1: makeCollection('c1', 'g1') });
+
+    await setGroupArchived('g1', true);
+    expect(get(visibleGroupedCollections)).toEqual([]);
+    expect(get(archivedGroups).map((group) => group.id)).toEqual(['g1']);
+    expect(get(collections).c1.archived).toBeUndefined();
+
+    await setGroupArchived('g1', false);
+    expect(get(visibleGroupedCollections)[0]?.collections[0]?.id).toBe('c1');
+  });
+});
+
+describe('setItemPlan', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    items.set({});
+  });
+
+  it('planning a dated, posted todo drops the schedule and calendar receipt', async () => {
+    const dated = makeTodo('t1', {
+      title: 'Renew passport',
+      pinned: true,
+      collectionId: 'c1',
+      startsAt: '2026-11-20T09:00:00.000Z',
+      endsAt: '2026-11-20T10:00:00.000Z',
+      allDay: false,
+      scheduleKind: 'task',
+      eventUrl: 'https://cal.example.org/t1.ics',
+      eventEtag: '"e1"',
+      archived: true,
+      archivedAt: '2026-11-01T00:00:00.000Z',
+      archiveReason: 'calendar',
+    });
+    items.set({ t1: dated });
+
+    await setItemPlan(dated, { planKind: 'week', planStart: '2026-11-09' });
+
+    const saved = get(items).t1;
+    expect(saved).toMatchObject({
+      title: 'Renew passport',
+      pinned: true,
+      collectionId: 'c1',
+      planKind: 'week',
+      planStart: '2026-11-09',
+    });
+    for (const key of [
+      'startsAt',
+      'endsAt',
+      'allDay',
+      'scheduleKind',
+      'eventUrl',
+      'eventEtag',
+      'archived',
+      'archivedAt',
+      'archiveReason',
+    ] as const) {
+      expect(saved[key]).toBeUndefined();
+    }
+  });
+
+  it('keeps a manual archive when planning a dated todo', async () => {
+    const dated = makeTodo('t1', {
+      startsAt: '2026-11-20T09:00:00.000Z',
+      scheduleKind: 'task',
+      archived: true,
+      archivedAt: '2026-11-01T00:00:00.000Z',
+      archiveReason: 'manual',
+    });
+    items.set({ t1: dated });
+
+    await setItemPlan(dated, { planKind: 'next' });
+
+    expect(get(items).t1).toMatchObject({
+      planKind: 'next',
+      archived: true,
+      archiveReason: 'manual',
+    });
+    expect(get(items).t1.startsAt).toBeUndefined();
+  });
+
+  it('clearing a plan leaves every other field alone', async () => {
+    const planned = makeTodo('t1', {
+      title: 'Learn sourdough',
+      pinned: true,
+      collectionId: 'c1',
+      location: 'Kitchen',
+      planKind: 'someday',
+    });
+    items.set({ t1: planned });
+
+    await setItemPlan(planned, null);
+
+    const saved = get(items).t1;
+    expect(saved.planKind).toBeUndefined();
+    expect(saved.planStart).toBeUndefined();
+    expect(saved).toMatchObject({
+      title: 'Learn sourdough',
+      pinned: true,
+      collectionId: 'c1',
+      location: 'Kitchen',
+    });
+  });
+});
+
+describe('moveStoredItemToDay', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    items.set({});
+  });
+
+  it('builds on the stored copy and keeps the time and length', async () => {
+    const stale = makeTodo('t1', {
+      title: 'Old title',
+      startsAt: new Date(2026, 10, 6, 14, 0).toISOString(),
+      endsAt: new Date(2026, 10, 6, 15, 30).toISOString(),
+      scheduleKind: 'event',
+    });
+    items.set({ t1: { ...stale, title: 'Edited elsewhere' } });
+
+    await moveStoredItemToDay(stale, new Date(2026, 10, 12));
+
+    const saved = get(items).t1;
+    const start = new Date(saved.startsAt as string);
+    const end = new Date(saved.endsAt as string);
+    expect(saved.title).toBe('Edited elsewhere');
+    expect(saved.scheduleKind).toBe('event');
+    expect([start.getDate(), start.getHours()]).toEqual([12, 14]);
+    expect((end.getTime() - start.getTime()) / 60_000).toBe(90);
+  });
+});
+
+describe('triageToTodo / restoreItem', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    items.set({});
+  });
+
+  const card = () =>
+    ({
+      ...makeTodo('n1', { title: 'Plan the gig' }),
+      type: 'note',
+      body: 'Book the room',
+      isTodo: undefined,
+      completed: undefined,
+      cancelled: true,
+    }) as unknown as InboxItem;
+
+  it('makes an inbox card a planned todo, keeping its content', async () => {
+    const before = card();
+    items.set({ n1: before });
+    const change = await triageToTodo(before, {
+      plan: { planKind: 'week', planStart: '2026-11-02' },
+    });
+    const saved = get(items).n1;
+    expect(saved).toMatchObject({
+      isTodo: true,
+      completed: false,
+      title: 'Plan the gig',
+      planKind: 'week',
+      planStart: '2026-11-02',
+    });
+    expect(saved).not.toHaveProperty('cancelled');
+    expect(change.before).toEqual(before);
+    expect(change.after).toEqual(saved);
+  });
+
+  it('dates a todo for a day and drops a calendar receipt', async () => {
+    const before = {
+      ...card(),
+      startsAt: new Date(2026, 10, 1, 18).toISOString(),
+      scheduleKind: 'event',
+      eventUrl: 'https://cal.example.org/n1.ics',
+      eventEtag: '"e"',
+    } as InboxItem;
+    items.set({ n1: before });
+    await triageToTodo(before, { day: new Date(2026, 10, 6) });
+    const saved = get(items).n1;
+    const start = new Date(saved.startsAt as string);
+    expect(saved.isTodo).toBe(true);
+    expect(saved.scheduleKind).toBe('task');
+    expect([start.getDate(), start.getHours()]).toEqual([6, 18]);
+    expect(saved.eventUrl).toBeUndefined();
+    expect(saved.eventEtag).toBeUndefined();
+  });
+
+  it('undo puts the card back as it was', async () => {
+    const before = card();
+    items.set({ n1: before });
+    const change = await triageToTodo(before, {
+      plan: { planKind: 'someday' },
+    });
+    await expect(restoreItem(change)).resolves.toBe(true);
+    const saved = get(items).n1;
+    expect(saved.isTodo).toBeFalsy();
+    expect(saved.planKind).toBeUndefined();
+    expect(saved.title).toBe('Plan the gig');
+  });
+
+  it('undo keeps an edit that synced in after the action', async () => {
+    const before = card();
+    items.set({ n1: before });
+    const change = await triageToTodo(before, {
+      plan: { planKind: 'someday' },
+    });
+    // Another device renames the card before Undo is pressed.
+    items.update((all) => ({
+      ...all,
+      n1: { ...all.n1, title: 'Plan the tour' },
+    }));
+    vi.mocked(mockInbox.store).mockClear();
+    await restoreItem(change);
+    const saved = get(items).n1;
+    expect(saved.title).toBe('Plan the tour');
+    expect(saved.isTodo).toBeFalsy();
+    expect(saved.planKind).toBeUndefined();
+    expect(mockInbox.store).toHaveBeenCalledOnce();
+  });
+
+  it('undoing a filing writes the card once and empties the collection', async () => {
+    const before = card();
+    items.set({ n1: before });
+    collections.set({ c1: makeCollection('c1') });
+    await moveItemToCollection('n1', 'c1');
+    expect(get(collections).c1.itemIds).toEqual(['n1']);
+    const change = { before, after: get(items).n1 };
+    vi.mocked(mockInbox.store).mockClear();
+    await restoreItem(change);
+    expect(get(items).n1.collectionId).toBeUndefined();
+    expect(get(collections).c1.itemIds).toEqual([]);
+    expect(mockInbox.store).toHaveBeenCalledOnce();
+    expect(mockInbox.storeCollection).toHaveBeenLastCalledWith(
+      expect.objectContaining({ id: 'c1', itemIds: [] }),
+    );
+  });
+
+  it('undo does nothing once the card is gone', async () => {
+    const before = card();
+    items.set({ n1: before });
+    const change = await triageToTodo(before, {
+      plan: { planKind: 'someday' },
+    });
+    items.set({});
+    await expect(restoreItem(change)).resolves.toBe(false);
+    expect(get(items).n1).toBeUndefined();
+  });
+  it('undo sends the card to the inbox when its old collection is gone', async () => {
+    const before = { ...card(), collectionId: 'gone' } as InboxItem;
+    const after = { ...card(), collectionId: 'here' } as InboxItem;
+    collections.set({
+      here: { id: 'here', name: 'Here', itemIds: ['n1'], createdAt: '' },
+    } as never);
+    items.set({ n1: after });
+    await expect(restoreItem({ before, after })).resolves.toBe(true);
+    expect(get(items).n1).not.toHaveProperty('collectionId');
+    expect(get(collections).here.itemIds).toEqual([]);
+  });
+});
+
+describe('config update races', () => {
+  beforeEach(() => {
+    appConfig.set({});
+    mockInbox.setConfig.mockReset().mockResolvedValue(undefined);
+  });
+
+  it('keeps favorites when startup cache replay arrives after an edit', async () => {
+    await updateConfig({ favoriteCollectionIds: ['c1'] });
+    emitModuleChange({
+      relativePath: 'config/app',
+      origin: 'local',
+      newValue: {},
+    });
+    expect(get(appConfig).favoriteCollectionIds).toEqual(['c1']);
+  });
+
+  it('keeps a remote removal authoritative over startup cache replay', () => {
+    emitModuleChange({ relativePath: 'config/app', newValue: {} });
+    emitModuleChange({
+      relativePath: 'config/app',
+      origin: 'local',
+      newValue: { favoriteCollectionIds: ['c1'] },
+    });
+    expect(get(appConfig).favoriteCollectionIds).toBeUndefined();
+  });
+
+  it('keeps favorites changed while another settings write fails', async () => {
+    let rejectWrite!: (error: Error) => void;
+    mockInbox.setConfig.mockImplementationOnce(
+      () =>
+        new Promise<void>((_resolve, reject) => {
+          rejectWrite = reject;
+        }),
+    );
+    appConfig.set({ groupsOrder: ['g1'] });
+    const pending = updateConfig({ groupsOrder: ['g2'] });
+    await updateConfig({ favoriteCollectionIds: ['c1'] });
+    rejectWrite(new Error('write failed'));
+    await expect(pending).rejects.toThrow('write failed');
+    expect(get(appConfig)).toEqual({
+      groupsOrder: ['g1'],
+      favoriteCollectionIds: ['c1'],
+    });
+  });
+
+  it('preserves saved favorites and both toggles made during startup', async () => {
+    let resolveRead!: (config: object) => void;
+    mockInbox.getConfig.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolveRead = resolve;
+        }),
+    );
+    const loading = rsHandlers.connected();
+    const first = toggleFavoriteCollection('c2');
+    const second = toggleFavoriteCollection('c3');
+    resolveRead({ favoriteCollectionIds: ['c1'] });
+    await Promise.all([loading, first, second]);
+    expect(get(appConfig).favoriteCollectionIds).toEqual(['c1', 'c2', 'c3']);
+    expect(mockInbox.setConfig).toHaveBeenLastCalledWith({
+      favoriteCollectionIds: ['c1', 'c2', 'c3'],
+    });
+  });
+
+  it('loads saved favorites before an overlapping edit that fails', async () => {
+    let resolveRead!: (config: object) => void;
+    mockInbox.getConfig.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolveRead = resolve;
+        }),
+    );
+    const loading = rsHandlers.connected();
+    mockInbox.setConfig.mockRejectedValueOnce(new Error('write failed'));
+    const editing = updateConfig({ groupsOrder: ['g1'] });
+    const failedEdit = expect(editing).rejects.toThrow('write failed');
+    expect(mockInbox.setConfig).not.toHaveBeenCalled();
+    resolveRead({ favoriteCollectionIds: ['c1'] });
+    await loading;
+    await failedEdit;
+    expect(get(appConfig)).toEqual({ favoriteCollectionIds: ['c1'] });
+    await updateConfig({ groupsOrder: ['g2'] });
+    expect(mockInbox.setConfig).toHaveBeenLastCalledWith({
+      favoriteCollectionIds: ['c1'],
+      groupsOrder: ['g2'],
+    });
+  });
+
+  it('keeps favorites received while the initial config read is pending', async () => {
+    let resolveRead!: (config: object) => void;
+    mockInbox.getConfig.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolveRead = resolve;
+        }),
+    );
+    const pending = rsHandlers.connected();
+    emitModuleChange({
+      relativePath: 'config/app',
+      newValue: { favoriteCollectionIds: ['c1'] },
+    });
+    resolveRead({});
+    await pending;
+    expect(get(appConfig).favoriteCollectionIds).toEqual(['c1']);
+  });
+});
+
+describe('favoriteCollectionIds', () => {
+  beforeEach(() => {
+    collections.set({});
+    groups.set({});
+    appConfig.set({});
+  });
+
+  it('skips missing, archived and archived-group collections but keeps their ids', () => {
+    groups.set({
+      g1: makeGroup('g1', ['c1']),
+      g2: { ...makeGroup('g2', ['c2']), archived: true },
+    });
+    collections.set({
+      c1: makeCollection('c1', 'g1'),
+      c2: makeCollection('c2', 'g2'),
+      c3: { ...makeCollection('c3', 'g1'), archived: true },
+    });
+    appConfig.set({ favoriteCollectionIds: ['c2', 'gone', 'c3', 'c1'] });
+
+    expect(get(favoriteCollectionIds)).toEqual(['c1']);
+    expect(get(appConfig).favoriteCollectionIds).toEqual([
+      'c2',
+      'gone',
+      'c3',
+      'c1',
+    ]);
+
+    groups.update((g) => ({ ...g, g2: { ...g.g2, archived: false } }));
+    expect(get(favoriteCollectionIds)).toEqual(['c2', 'c1']);
+  });
+});
+
 function makeVersionedNote(id: string, version: number): InboxItem {
   return {
     id,
@@ -673,6 +1167,19 @@ describe('collection todo consistency', () => {
     expect(get(collectionItems).c1).toEqual([]);
     expect(get(todoItems).map((todo) => todo.id)).toEqual(['t1']);
   });
+
+  it('lists an item by its saved collectionId when the collection itemIds lack it', () => {
+    // A pre-filed item whose collection write failed (or has not synced yet)
+    // must still show up in its collection, after the ordered items.
+    const ordered = makeTodo('t1', { collectionId: 'c1' });
+    const straggler = makeTodo('t2', { collectionId: 'c1' });
+    const collection = { ...makeCollection('c1'), itemIds: ['t1'] };
+
+    items.set({ t2: straggler, t1: ordered });
+    collections.set({ c1: collection });
+
+    expect(get(collectionItems).c1.map((i) => i.id)).toEqual(['t1', 't2']);
+  });
 });
 
 describe('moveItemToCollection', () => {
@@ -715,6 +1222,57 @@ describe('moveItemToCollection', () => {
 
     expect(get(collections).target.itemIds).toEqual(['t1']);
     expect(get(items).t1.collectionId).toBe('target');
+  });
+
+  it('does not rewrite an item that already carries the target collection', async () => {
+    // Creators store the item pre-filed and call the helper only to register
+    // it in itemIds. A second PUT to the same path right after the first can
+    // 412 and lose the filing, so the item must be written once.
+    const item = makeTodo('t1', { collectionId: 'target' });
+    const target = { ...makeCollection('target'), itemIds: [] };
+
+    items.set({ t1: item });
+    collections.set({ target });
+
+    await moveItemToCollection('t1', 'target');
+
+    expect(mockInbox.store).not.toHaveBeenCalled();
+    expect(mockInbox.storeCollection).toHaveBeenCalledOnce();
+    expect(get(collections).target.itemIds).toEqual(['t1']);
+    expect(get(items).t1.collectionId).toBe('target');
+  });
+
+  it('unfiles an item whose pre-filed collection no longer exists', async () => {
+    // The collection was deleted while the pre-filed item write was in
+    // flight. A dangling collectionId would list the item in no view, so it
+    // falls back to unfiled rather than vanishing.
+    const item = makeTodo('t1', { collectionId: 'gone' });
+    items.set({ t1: item });
+    collections.set({});
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+
+    await moveItemToCollection('t1', 'gone');
+
+    expect(get(items).t1.collectionId).toBeUndefined();
+    expect(mockInbox.store).toHaveBeenCalledOnce();
+    expect(
+      (mockInbox.store.mock.calls[0][0] as { collectionId?: string })
+        .collectionId,
+    ).toBeUndefined();
+  });
+
+  it('leaves an item alone when a missing target was never applied to it', async () => {
+    const item = makeTodo('t1', { collectionId: 'source' });
+    items.set({ t1: item });
+    collections.set({
+      source: { ...makeCollection('source'), itemIds: ['t1'] },
+    });
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+
+    await moveItemToCollection('t1', 'gone');
+
+    expect(get(items).t1.collectionId).toBe('source');
+    expect(mockInbox.store).not.toHaveBeenCalled();
   });
 });
 
@@ -775,6 +1333,26 @@ describe('deleteGroup', () => {
 
     expect(result).toBe(true);
     expect(get(groups).g1).toBeUndefined();
+  });
+
+  it('drops the deleted id from the filter allow-list', async () => {
+    groups.set({ g1: makeGroup('g1', []), g2: makeGroup('g2', []) });
+    appConfig.set({ activeGroupFilters: ['g1', 'g2'] });
+
+    await deleteGroup('g1');
+
+    expect(get(appConfig).activeGroupFilters).toEqual(['g2']);
+  });
+
+  it('resets filters to all-active rather than empty when the last id goes', async () => {
+    groups.set({ g1: makeGroup('g1', []), g2: makeGroup('g2', []) });
+    // Only g1 was visible; deleting it must not leave [] ("show nothing").
+    appConfig.set({ activeGroupFilters: ['g1'] });
+
+    await deleteGroup('g1');
+
+    expect(get(appConfig).activeGroupFilters).toBeUndefined();
+    expect(get(activeGroupIds)).toEqual(new Set(['g2']));
   });
 });
 
@@ -962,6 +1540,22 @@ describe('per-item change handling', () => {
     });
 
     expect((get(userSettings) as any).theme).toBe('dark');
+  });
+
+  it('keeps a settings edit from a stale copy when another device saved first', () => {
+    emitModuleChange({
+      relativePath: 'config/user',
+      origin: 'conflict',
+      lastCommonValue: { theme: 'light' },
+      oldValue: { theme: 'dark' },
+      newValue: { theme: 'light', abbreviation: 'NJ' },
+    });
+
+    expect(get(userSettings)).toEqual({ theme: 'dark', abbreviation: 'NJ' });
+    expect(mockInbox.setUserSettings).toHaveBeenLastCalledWith({
+      theme: 'dark',
+      abbreviation: 'NJ',
+    });
   });
 
   it('ignores window-origin events (local writes already update stores)', () => {
@@ -1153,6 +1747,22 @@ describe('reorderGroupCollections with invalid group ids', () => {
     expect(get(groups).g1.collectionIds).toEqual(['c2', 'c1']);
     expect(mockInbox.storeGroup).toHaveBeenCalled();
   });
+
+  it('keeps a collection the caller could not see in its own slot', async () => {
+    // `groupCollections` filters archived collections out, so `archived` is
+    // never in the list the sidebar or the Collections page hands back.
+    const group = makeGroup('g1', ['c1', 'archived', 'c2']);
+    collections.set({
+      c1: makeCollection('c1', 'g1'),
+      c2: makeCollection('c2', 'g1'),
+      archived: { ...makeCollection('archived', 'g1'), archived: true },
+    });
+    groups.set({ g1: group });
+
+    await reorderGroupCollections('g1', ['c2', 'c1']);
+
+    expect(get(groups).g1.collectionIds).toEqual(['c2', 'archived', 'c1']);
+  });
 });
 
 describe('activeGroupIds', () => {
@@ -1251,6 +1861,42 @@ describe('visibleGroupedCollections', () => {
     expect(sections).toHaveLength(1);
     expect(sections[0].collections.map((c) => c.id)).toEqual(['c2']);
   });
+
+  it('exposes the sole visible collection as a capture default', () => {
+    const c1 = makeCollection('c1', 'g1');
+    const c2 = makeCollection('c2', 'g1');
+    collections.set({ c1, c2 });
+    groups.set({ g1: makeGroup('g1', ['c1', 'c2']) });
+    appConfig.set({ inactiveCollectionFilters: ['c2'] });
+
+    expect(get(soleVisibleCollectionId)).toBe('c1');
+  });
+
+  it('has no sole collection default when multiple collections are visible', () => {
+    const c1 = makeCollection('c1', 'g1');
+    const c2 = makeCollection('c2', 'g1');
+    collections.set({ c1, c2 });
+    groups.set({ g1: makeGroup('g1', ['c1', 'c2']) });
+
+    expect(get(soleVisibleCollectionId)).toBeUndefined();
+  });
+
+  it('lists the collections the filters keep out of view', () => {
+    const c1 = makeCollection('c1', 'g1');
+    const c2 = makeCollection('c2', 'g1');
+    const c3 = makeCollection('c3', 'g2');
+    collections.set({ c1, c2, c3 });
+    groups.set({
+      g1: makeGroup('g1', ['c1', 'c2']),
+      g2: makeGroup('g2', ['c3']),
+    });
+    appConfig.set({
+      activeGroupFilters: ['g1'],
+      inactiveCollectionFilters: ['c2'],
+    });
+
+    expect([...get(hiddenCollectionIds)].sort()).toEqual(['c2', 'c3']);
+  });
 });
 
 describe('collection filter (sidebar)', () => {
@@ -1280,9 +1926,32 @@ describe('collection filter (sidebar)', () => {
     appConfig.set({});
     await toggleCollectionFilter('c1');
     expect(get(appConfig).inactiveCollectionFilters).toEqual(['c1']);
+    expect(get(appConfig).expandedCollections).toBeUndefined();
 
     await toggleCollectionFilter('c1');
     expect(get(appConfig).inactiveCollectionFilters).toEqual([]);
+    expect(get(appConfig).expandedCollections).toEqual(['c1']);
+  });
+
+  it('toggleCollectionFilter preserves existing expansions when re-activating', async () => {
+    appConfig.set({
+      inactiveCollectionFilters: ['c1'],
+      expandedCollections: ['c2'],
+    });
+
+    await toggleCollectionFilter('c1');
+
+    expect(get(appConfig).inactiveCollectionFilters).toEqual([]);
+    expect(get(appConfig).expandedCollections).toEqual(['c2', 'c1']);
+  });
+
+  it('toggleCollectionFilter does not collapse when hiding a collection', async () => {
+    appConfig.set({ expandedCollections: ['c1'] });
+
+    await toggleCollectionFilter('c1');
+
+    expect(get(appConfig).inactiveCollectionFilters).toEqual(['c1']);
+    expect(get(appConfig).expandedCollections).toEqual(['c1']);
   });
 });
 
@@ -1628,6 +2297,84 @@ describe('toggleGroupFilter', () => {
     expect(get(appConfig).activeGroupFilters).toEqual([]);
     expect(get(appConfig).inactiveCollectionFilters).toEqual(['c1']);
   });
+
+  // Regression: with an all-stale filter list, `activeGroupIds` falls back to
+  // all-active so every pill renders selected — but the raw array holds none of
+  // the real ids. Reading the raw array here scored the click as an activation,
+  // leaving only the clicked group visible: every pill "soloed" its group and
+  // no group could be switched off.
+  it('switches a group off when the stored filters are all stale', async () => {
+    groups.set({ g1: makeGroup('g1'), g2: makeGroup('g2') });
+    appConfig.set({ activeGroupFilters: ['gone'] });
+    // Precondition: the UI shows both groups as active.
+    expect(get(activeGroupIds)).toEqual(new Set(['g1', 'g2']));
+
+    await toggleGroupFilter('g1');
+
+    // g1 hidden, g2 still visible — and the stale id is pruned on write.
+    expect(get(appConfig).activeGroupFilters).toEqual(['g2']);
+    expect(get(activeGroupIds)).toEqual(new Set(['g2']));
+  });
+});
+
+describe('soloGroupFilter', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    collections.set({});
+    groups.set({});
+    appConfig.set({});
+  });
+
+  it('hides every other group', async () => {
+    groups.set({
+      g1: makeGroup('g1'),
+      g2: makeGroup('g2'),
+      g3: makeGroup('g3'),
+    });
+
+    await soloGroupFilter('g2');
+
+    expect(get(appConfig).activeGroupFilters).toEqual(['g2']);
+    expect(get(activeGroupIds)).toEqual(new Set(['g2']));
+  });
+
+  it('restores all groups when soloing the group that is already alone', async () => {
+    groups.set({ g1: makeGroup('g1'), g2: makeGroup('g2') });
+    appConfig.set({ activeGroupFilters: ['g2'] });
+
+    await soloGroupFilter('g2');
+
+    // undefined, not ['g1','g2'] — back to the default-all state.
+    expect(get(appConfig).activeGroupFilters).toBeUndefined();
+    expect(get(activeGroupIds)).toEqual(new Set(['g1', 'g2']));
+  });
+
+  it('reveals the soloed group’s hidden collections, leaving others alone', async () => {
+    collections.set({
+      c1: makeCollection('c1', 'g2'),
+      c2: makeCollection('c2', 'g2'),
+      c3: makeCollection('c3', 'g1'),
+    });
+    groups.set({
+      g1: makeGroup('g1', ['c3']),
+      g2: makeGroup('g2', ['c1', 'c2']),
+    });
+    appConfig.set({ inactiveCollectionFilters: ['c1', 'c2', 'c3'] });
+
+    await soloGroupFilter('g2');
+
+    expect(get(appConfig).activeGroupFilters).toEqual(['g2']);
+    expect(get(appConfig).inactiveCollectionFilters).toEqual(['c3']);
+  });
+
+  it('solos from an all-stale filter list rather than adding to it', async () => {
+    groups.set({ g1: makeGroup('g1'), g2: makeGroup('g2') });
+    appConfig.set({ activeGroupFilters: ['gone'] });
+
+    await soloGroupFilter('g1');
+
+    expect(get(appConfig).activeGroupFilters).toEqual(['g1']);
+  });
 });
 
 describe('enableCollectionFilter', () => {
@@ -1651,6 +2398,7 @@ describe('enableCollectionFilter', () => {
     await enableCollectionFilter('c2');
 
     expect(get(appConfig).activeGroupFilters).toEqual(['g1']);
+    expect(get(appConfig).expandedCollections).toEqual(['c2']);
     // Siblings hidden, c2 visible.
     expect(get(appConfig).inactiveCollectionFilters?.sort()).toEqual([
       'c1',
@@ -1667,6 +2415,7 @@ describe('enableCollectionFilter', () => {
     appConfig.set({
       activeGroupFilters: ['g1'],
       inactiveCollectionFilters: ['c2'],
+      expandedCollections: ['c1'],
     });
 
     await enableCollectionFilter('c2');
@@ -1674,6 +2423,10 @@ describe('enableCollectionFilter', () => {
     // Group unchanged; c2 un-hidden; siblings untouched.
     expect(get(appConfig).activeGroupFilters).toEqual(['g1']);
     expect(get(appConfig).inactiveCollectionFilters).toEqual([]);
+    expect(get(appConfig).expandedCollections).toEqual(['c1', 'c2']);
+
+    await enableCollectionFilter('c2');
+    expect(get(appConfig).expandedCollections).toEqual(['c1', 'c2']);
   });
 
   it('reveals a collection under a default-all (undefined) group filter', async () => {
@@ -1686,6 +2439,7 @@ describe('enableCollectionFilter', () => {
     // Default-all means the group is already active — no materialization.
     expect(get(appConfig).activeGroupFilters).toBeUndefined();
     expect(get(appConfig).inactiveCollectionFilters).toEqual([]);
+    expect(get(appConfig).expandedCollections).toEqual(['c1']);
   });
 
   it('just un-hides an orphan collection (no group)', async () => {
@@ -1696,6 +2450,46 @@ describe('enableCollectionFilter', () => {
 
     expect(get(appConfig).activeGroupFilters).toBeUndefined();
     expect(get(appConfig).inactiveCollectionFilters).toEqual([]);
+    expect(get(appConfig).expandedCollections).toEqual(['c1']);
+  });
+});
+
+describe('soloCollectionFilter', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    collections.set({
+      c1: makeCollection('c1', 'g1'),
+      c2: makeCollection('c2', 'g1'),
+      c3: makeCollection('c3', 'g2'),
+    });
+    groups.set({
+      g1: makeGroup('g1', ['c1', 'c2']),
+      g2: makeGroup('g2', ['c3']),
+    });
+    appConfig.set({});
+  });
+
+  it('hides every other group and sibling collection', async () => {
+    appConfig.set({ expandedCollections: ['c3'] });
+    await soloCollectionFilter('c1');
+
+    expect(get(appConfig).activeGroupFilters).toEqual(['g1']);
+    expect(get(appConfig).inactiveCollectionFilters).toEqual(['c2']);
+    expect(get(appConfig).expandedCollections).toEqual(['c3', 'c1']);
+  });
+
+  it('restores all groups when the collection is already alone', async () => {
+    appConfig.set({
+      activeGroupFilters: ['g1'],
+      inactiveCollectionFilters: ['c2', 'c3'],
+      expandedCollections: ['c1', 'c3'],
+    });
+
+    await soloCollectionFilter('c1');
+
+    expect(get(appConfig).activeGroupFilters).toBeUndefined();
+    expect(get(appConfig).inactiveCollectionFilters).toEqual(['c3']);
+    expect(get(appConfig).expandedCollections).toEqual(['c1', 'c3']);
   });
 });
 
@@ -1813,6 +2607,22 @@ describe('moveCollectionToGroup', () => {
     expect(get(collections).c1.groupId).toBe('g2');
   });
 
+  it('does not rewrite a collection that already carries the target group', async () => {
+    // createCollection stores the collection with its groupId first; a second
+    // PUT to the same path right after can 412, so only the group is written.
+    const col = makeCollection('c1', 'g1');
+    const group = makeGroup('g1', []);
+
+    collections.set({ c1: col });
+    groups.set({ g1: group });
+
+    await moveCollectionToGroup('c1', 'g1');
+
+    expect(mockInbox.storeCollection).not.toHaveBeenCalled();
+    expect(mockInbox.storeGroup).toHaveBeenCalledTimes(1);
+    expect(get(groups).g1.collectionIds).toContain('c1');
+  });
+
   it('throws without mutating when target group is missing', async () => {
     const col = makeCollection('c1', 'g1');
     const group = makeGroup('g1', ['c1']);
@@ -1876,6 +2686,18 @@ describe('allTodos / openTodos', () => {
 
     expect(get(openTodos).map((t) => t.id)).toEqual(['open']);
   });
+
+  it('openTodos excludes calendar-archived todos', () => {
+    items.set({
+      open: makeTodo('open'),
+      moved: makeTodo('moved', {
+        archived: true,
+        archivedAt: '2026-01-02T00:00:00.000Z',
+      }),
+    });
+
+    expect(get(openTodos).map((t) => t.id)).toEqual(['open']);
+  });
 });
 
 describe('visibleTodos', () => {
@@ -1896,6 +2718,57 @@ describe('visibleTodos', () => {
     expect(get(visibleTodos).map((t) => t.id)).toEqual(['u2', 'u1']);
   });
 
+  it("keeps a list's todos off the plan, except its plan column as Someday", () => {
+    items.set({
+      plain: makeTodo('plain', { collectionId: 'movies' }),
+      picked: makeTodo('picked', {
+        collectionId: 'movies',
+        boardColumns: { watch: 'want' },
+      }),
+      dated: makeTodo('dated', {
+        collectionId: 'movies',
+        boardColumns: { watch: 'want' },
+        planKind: 'week',
+        planStart: '2026-11-02',
+      }),
+      other: makeTodo('other', { collectionId: 'work' }),
+    });
+    collections.set({
+      movies: {
+        ...makeCollection('movies', 'g1'),
+        offPlan: true,
+        boardSetId: 'watch',
+        planColumnId: 'want',
+      },
+      work: makeCollection('work', 'g1'),
+    });
+    groups.set({ g1: makeGroup('g1', ['movies', 'work']) });
+    storedColumnSets.set({
+      watch: {
+        id: 'watch',
+        name: 'Watch list',
+        createdAt: '2026-01-01T00:00:00.000Z',
+        columns: [
+          { id: 'unsorted', name: 'Unsorted', color: '#888' },
+          { id: 'want', name: 'Want to watch', color: '#d97706' },
+        ],
+      },
+    });
+
+    const shown = get(visibleTodos);
+    expect(shown.map((t) => t.id).sort()).toEqual(['dated', 'other', 'picked']);
+    expect(shown.find((t) => t.id === 'picked')?.planKind).toBe('someday');
+    // An existing plan wins over the Someday default.
+    expect(shown.find((t) => t.id === 'dated')?.planKind).toBe('week');
+
+    // Without a plan column, nothing from the list shows.
+    collections.update((c) => ({
+      ...c,
+      movies: { ...c.movies, planColumnId: undefined },
+    }));
+    expect(get(visibleTodos).map((t) => t.id)).toEqual(['other']);
+  });
+
   it('hides collection todos whose group is filtered out', () => {
     items.set({
       c1: makeTodo('c1', { collectionId: 'col-active' }),
@@ -1914,6 +2787,116 @@ describe('visibleTodos', () => {
     });
 
     expect(get(visibleTodos).map((t) => t.id)).toEqual(['c1']);
+  });
+
+  it('keeps a todo deliberately filed into a hidden collection, until the filter changes', () => {
+    clearSessionVisibleTodos();
+    items.set({
+      c1: makeTodo('c1', { collectionId: 'col-active' }),
+      c2: makeTodo('c2', { collectionId: 'col-hidden' }),
+    });
+    collections.set({
+      'col-active': { ...makeCollection('col-active', 'g-active') },
+      'col-hidden': { ...makeCollection('col-hidden', 'g-hidden') },
+    });
+    groups.set({
+      'g-active': makeGroup('g-active', ['col-active']),
+      'g-hidden': makeGroup('g-hidden', ['col-hidden']),
+    });
+    appConfig.set({ activeGroupFilters: ['g-active'] });
+    expect(get(visibleTodos).map((t) => t.id)).toEqual(['c1']);
+
+    keepTodoVisible('c2');
+    expect(
+      get(visibleTodos)
+        .map((t) => t.id)
+        .sort(),
+    ).toEqual(['c1', 'c2']);
+
+    // Unrelated config churn leaves the pin alone…
+    appConfig.set({
+      activeGroupFilters: ['g-active'],
+      todosGlobalOrder: ['c1'],
+    });
+    expect(get(sessionVisibleTodoIds).has('c2')).toBe(true);
+
+    // …archiving the collection still removes it: pins bypass the filter,
+    // not archiving.
+    collections.update((c) => ({
+      ...c,
+      'col-hidden': { ...c['col-hidden'], archived: true },
+    }));
+    expect(get(sessionVisibleTodoIds).has('c2')).toBe(true);
+    expect(get(visibleTodos).map((t) => t.id)).toEqual(['c1']);
+    collections.update((c) => ({
+      ...c,
+      'col-hidden': { ...c['col-hidden'], archived: undefined },
+    }));
+    // …and so does archiving its whole group (which leaves the
+    // collection's own flag unset).
+    groups.update((g) => ({
+      ...g,
+      'g-hidden': { ...g['g-hidden'], archived: true },
+    }));
+    expect(get(visibleTodos).map((t) => t.id)).toEqual(['c1']);
+    groups.update((g) => ({
+      ...g,
+      'g-hidden': { ...g['g-hidden'], archived: undefined },
+    }));
+
+    // …a filter change hands the list back to the filter.
+    explicitTodoPick.set('col-hidden');
+    appConfig.set({ activeGroupFilters: ['g-hidden'] });
+    expect(get(sessionVisibleTodoIds).size).toBe(0);
+    expect(get(explicitTodoPick)).toBeUndefined();
+    expect(get(visibleTodos).map((t) => t.id)).toEqual(['c2']);
+  });
+
+  it('keeps pins when a group merely arrives under the default filter', () => {
+    clearSessionVisibleTodos();
+    items.set({ c2: makeTodo('c2', { collectionId: 'col-hidden' }) });
+    collections.set({
+      'col-hidden': { ...makeCollection('col-hidden', 'g-hidden') },
+    });
+    groups.set({ 'g-hidden': makeGroup('g-hidden', ['col-hidden']) });
+    appConfig.set({ inactiveCollectionFilters: ['col-hidden'] });
+    expect(get(visibleTodos)).toEqual([]);
+    keepTodoVisible('c2');
+    expect(get(visibleTodos).map((t) => t.id)).toEqual(['c2']);
+
+    // A synced-in group changes the active group set, not the filter.
+    groups.update((g) => ({ ...g, 'g-new': makeGroup('g-new') }));
+    expect(get(sessionVisibleTodoIds).has('c2')).toBe(true);
+    expect(get(visibleTodos).map((t) => t.id)).toEqual(['c2']);
+  });
+
+  it('does not treat a reordered group filter as a filter change', () => {
+    clearSessionVisibleTodos();
+    items.set({ c2: makeTodo('c2', { collectionId: 'col-hidden' }) });
+    collections.set({
+      'col-a': makeCollection('col-a', 'g-a'),
+      'col-hidden': makeCollection('col-hidden', 'g-b'),
+    });
+    groups.set({
+      'g-a': makeGroup('g-a', ['col-a']),
+      'g-b': makeGroup('g-b', ['col-hidden']),
+    });
+    appConfig.set({
+      activeGroupFilters: ['g-a', 'g-b'],
+      inactiveCollectionFilters: ['col-hidden'],
+    });
+    keepTodoVisible('c2');
+    const before = get(sessionPinGeneration);
+    appConfig.set({
+      activeGroupFilters: ['g-b', 'g-a'],
+      inactiveCollectionFilters: ['col-hidden'],
+    });
+    expect(get(sessionPinGeneration)).toBe(before);
+    expect(get(sessionVisibleTodoIds).has('c2')).toBe(true);
+    // Dropping to the default "all groups" filter is a change.
+    appConfig.set({ inactiveCollectionFilters: ['col-hidden'] });
+    expect(get(sessionPinGeneration)).toBe(before + 1);
+    expect(get(sessionVisibleTodoIds).size).toBe(0);
   });
 
   it('hides todos from collections without a real group', () => {
@@ -1950,6 +2933,72 @@ describe('visibleTodos', () => {
     appConfig.set({ todosGlobalOrder: ['t2'] });
 
     expect(get(visibleTodos).map((t) => t.id)).toEqual(['t2', 't3', 't1']);
+  });
+
+  it('pins due todos above the manual order, earliest due first', () => {
+    const yesterday = new Date(Date.now() - 24 * 60 * 60_000).toISOString();
+    const earlierToday = new Date(Date.now() - 2 * 60 * 60_000).toISOString();
+    const nextWeek = new Date(Date.now() + 7 * 24 * 60 * 60_000).toISOString();
+    items.set({
+      plain: makeTodo('plain'),
+      dueOld: makeTodo('dueOld', {
+        startsAt: yesterday,
+        scheduleKind: 'task',
+      }),
+      dueToday: makeTodo('dueToday', {
+        startsAt: earlierToday,
+        scheduleKind: 'task',
+      }),
+      future: makeTodo('future', { startsAt: nextWeek, scheduleKind: 'task' }),
+    });
+    // Manual order puts the due items last — the band overrides it.
+    appConfig.set({
+      todosGlobalOrder: ['plain', 'future', 'dueToday', 'dueOld'],
+    });
+
+    expect(get(visibleTodos).map((t) => t.id)).toEqual([
+      'dueOld',
+      'dueToday',
+      'plain',
+      'future',
+    ]);
+  });
+
+  it('hides calendar-archived todos; visibleOnCalendarTodos lists them newest-move-first', () => {
+    items.set({
+      open: makeTodo('open'),
+      m1: makeTodo('m1', {
+        archived: true,
+        archivedAt: '2026-01-02T00:00:00.000Z',
+      }),
+      m2: makeTodo('m2', {
+        archived: true,
+        archivedAt: '2026-01-03T00:00:00.000Z',
+      }),
+    });
+
+    expect(get(visibleTodos).map((t) => t.id)).toEqual(['open']);
+    expect(get(visibleOnCalendarTodos).map((t) => t.id)).toEqual(['m2', 'm1']);
+  });
+
+  it('visibleOnCalendarTodos honours the group filter like visibleTodos', () => {
+    items.set({
+      filedMoved: makeTodo('filedMoved', {
+        collectionId: 'col-hidden',
+        archived: true,
+        archivedAt: '2026-01-02T00:00:00.000Z',
+      }),
+    });
+    collections.set({
+      'col-hidden': makeCollection('col-hidden', 'g-hidden'),
+    });
+    groups.set({
+      'g-active': makeGroup('g-active', []),
+      'g-hidden': makeGroup('g-hidden', ['col-hidden']),
+    });
+    appConfig.set({ activeGroupFilters: ['g-active'] });
+
+    expect(get(visibleOnCalendarTodos)).toEqual([]);
   });
 });
 
@@ -2020,6 +3069,30 @@ describe('reorderTodosGlobal', () => {
     await reorderTodosGlobal(['t2', 't1']);
 
     expect(get(appConfig).todosGlobalOrder).toEqual(['t2', 't1']);
+  });
+
+  it('keeps todos the page did not have on screen', async () => {
+    // The Todos page hands back only the open rows in the current group
+    // filter. Persisting that list verbatim would evict the rest, and
+    // clearing the filter would find them dumped at the end.
+    appConfig.set({ todosGlobalOrder: ['hidden', 't1', 'done', 't2'] });
+
+    await reorderTodosGlobal(['t2', 't1']);
+
+    expect(get(appConfig).todosGlobalOrder).toEqual([
+      'hidden',
+      't2',
+      'done',
+      't1',
+    ]);
+  });
+
+  it('leaves the stored order alone when given an empty array', async () => {
+    appConfig.set({ todosGlobalOrder: ['t1', 't2'] });
+
+    await reorderTodosGlobal([]);
+
+    expect(get(appConfig).todosGlobalOrder).toEqual(['t1', 't2']);
   });
 });
 
@@ -2222,8 +3295,11 @@ describe('removeItemFromCollection', () => {
 
     expect(get(items).t1.collectionId).toBeUndefined();
     expect(get(collections).c1.itemIds).toEqual([]);
+    // Through storeItem now, so the shared write's (item, file, thumb) shape.
     expect(mockInbox.store).toHaveBeenCalledWith(
       expect.objectContaining({ id: 't1' }),
+      undefined,
+      undefined,
     );
     expect(mockInbox.storeCollection).toHaveBeenCalledWith(
       expect.objectContaining({ id: 'c1', itemIds: [] }),
@@ -2352,6 +3428,50 @@ describe('reorderCollectionItems', () => {
   });
 });
 
+/**
+ * Every list a user drags is a filtered view — archived collections and groups
+ * are never in it, and the Collections page also drops whatever the filter row
+ * has switched off. Persisting the dragged list verbatim would evict all of
+ * those from the stored order.
+ */
+describe('spliceIntoOrder', () => {
+  it('applies the new order when the caller saw everything', () => {
+    expect(spliceIntoOrder(['a', 'b', 'c'], ['c', 'a', 'b'])).toEqual([
+      'c',
+      'a',
+      'b',
+    ]);
+  });
+
+  it('keeps ids the caller never saw in their own slots', () => {
+    // `hidden` sat second and stays second; the visible ids move around it.
+    expect(spliceIntoOrder(['a', 'hidden', 'b', 'c'], ['c', 'b', 'a'])).toEqual(
+      ['c', 'hidden', 'b', 'a'],
+    );
+  });
+
+  it('never drops a hidden id, however the visible ones move', () => {
+    const existing = ['archived1', 'a', 'b', 'archived2', 'c'];
+    const result = spliceIntoOrder(existing, ['c', 'b', 'a']);
+    expect(result).toContain('archived1');
+    expect(result).toContain('archived2');
+    expect(result).toHaveLength(existing.length);
+  });
+
+  it('appends ids that had no slot yet', () => {
+    // A collection reachable through `groupId` but missing from
+    // `collectionIds` — `groupCollections` shows it, storage hasn't filed it.
+    expect(spliceIntoOrder(['a'], ['a', 'newcomer'])).toEqual([
+      'a',
+      'newcomer',
+    ]);
+  });
+
+  it('takes the new order wholesale when nothing is stored yet', () => {
+    expect(spliceIntoOrder([], ['b', 'a'])).toEqual(['b', 'a']);
+  });
+});
+
 describe('reorderGroups', () => {
   beforeEach(() => {
     vi.clearAllMocks();
@@ -2382,15 +3502,26 @@ describe('reorderGroups', () => {
     expect(get(appConfig).groupsOrder).toEqual(['g2', 'g1']);
   });
 
-  it('accepts an empty order array', async () => {
+  it('leaves the stored order alone when given an empty array', async () => {
+    // The caller passes the order of what it had on screen, which is always a
+    // filtered view. Seeing nothing is not an instruction to forget the order
+    // of everything — deletion goes through `removeFromOrderConfig`.
     appConfig.set({ groupsOrder: ['g1', 'g2'] });
 
     await reorderGroups([]);
 
-    expect(get(appConfig).groupsOrder).toEqual([]);
-    expect(mockInbox.setConfig).toHaveBeenCalledWith(
-      expect.objectContaining({ groupsOrder: [] }),
-    );
+    expect(get(appConfig).groupsOrder).toEqual(['g1', 'g2']);
+  });
+
+  it('keeps archived groups in place while the visible ones move', async () => {
+    // `sortedGroups` filters archived groups out, so they are never in the
+    // list the sidebar hands back. Persisting that list verbatim would evict
+    // them, and unarchiving would find the group dumped at the end.
+    appConfig.set({ groupsOrder: ['g1', 'archived', 'g2'] });
+
+    await reorderGroups(['g2', 'g1']);
+
+    expect(get(appConfig).groupsOrder).toEqual(['g2', 'archived', 'g1']);
   });
 
   it('does not touch other config keys', async () => {
@@ -2410,5 +3541,577 @@ describe('reorderGroups', () => {
     await expect(reorderGroups(['g2', 'g1'])).rejects.toThrow('write failed');
 
     expect(get(appConfig).groupsOrder).toEqual(['g1', 'g2']);
+  });
+});
+
+describe('remoteStorage authorization expiry', () => {
+  beforeEach(() => {
+    mockRs.disconnect.mockClear();
+  });
+
+  afterEach(() => {
+    authorizationRequired.set(false);
+    connected.set(false);
+    syncing.set(false);
+  });
+
+  it('shows authorization failure without discarding the account or local items', () => {
+    connected.set(true);
+    userAddress.set('alice@example.com');
+    const cached = {
+      id: 'unsynced',
+      type: 'note',
+      title: 'Local draft',
+    } as InboxItem;
+    items.set({ unsynced: cached });
+    emitRsEvent('wire-busy');
+    expect(get(syncing)).toBe(true);
+    emitRsEvent('error', { name: 'Unauthorized' });
+    expect(mockRs.disconnect).not.toHaveBeenCalled();
+    expect(get(authorizationRequired)).toBe(true);
+    expect(get(syncing)).toBe(false);
+    expect(get(connected)).toBe(true);
+    expect(get(userAddress)).toBe('alice@example.com');
+    expect(get(items).unsynced).toEqual(cached);
+    emitRsEvent('wire-busy');
+    emitRsEvent('sync-done');
+    expect(get(syncing)).toBe(false);
+    expect(get(authorizationRequired)).toBe(true);
+  });
+
+  it('recognizes remotestoragejs UnauthorizedError-shaped errors', () => {
+    connected.set(true);
+    userAddress.set('alice@example.com');
+    const error = new Error('The bearer token is invalid or expired');
+    error.name = 'Unauthorized';
+    emitRsEvent('error', error);
+    expect(get(authorizationRequired)).toBe(true);
+    expect(get(connected)).toBe(true);
+    expect(get(userAddress)).toBe('alice@example.com');
+  });
+
+  it('disconnects when OAuth access is explicitly denied', () => {
+    emitRsEvent('error', { name: 'Unauthorized', code: 'access_denied' });
+    expect(mockRs.disconnect).toHaveBeenCalledOnce();
+    expect(get(authorizationRequired)).toBe(false);
+    expect(get(syncing)).toBe(false);
+  });
+
+  it('offers reconnection for other authorization error codes', () => {
+    emitRsEvent('error', { name: 'Unauthorized', code: 'invalid_token' });
+    expect(mockRs.disconnect).not.toHaveBeenCalled();
+    expect(get(authorizationRequired)).toBe(true);
+  });
+
+  it('does not classify network or discovery errors as revoked access', () => {
+    for (const error of [
+      new Error('Network error'),
+      { name: 'DiscoveryError' },
+      null,
+    ]) {
+      emitRsEvent('error', error);
+      expect(get(authorizationRequired)).toBe(false);
+    }
+  });
+
+  it('clears the warning after authorization succeeds or the user disconnects', () => {
+    authorizationRequired.set(true);
+    emitRsEvent('connected');
+    expect(get(authorizationRequired)).toBe(false);
+    authorizationRequired.set(true);
+    emitRsEvent('disconnected');
+    expect(get(authorizationRequired)).toBe(false);
+  });
+});
+
+describe('connection status during network outages', () => {
+  beforeEach(() => {
+    connected.set(true);
+    authorizationRequired.set(false);
+    syncing.set(false);
+    window.dispatchEvent(new Event('online'));
+    emitRsEvent('network-online');
+  });
+
+  afterEach(() => {
+    window.dispatchEvent(new Event('online'));
+    emitRsEvent('network-online');
+    emitRsEvent('disconnected');
+  });
+
+  it('immediately stops the activity indicator offline and ignores retry activity', () => {
+    emitRsEvent('wire-busy');
+    expect(get(connectionStatus)).toBe('Syncing…');
+    window.dispatchEvent(new Event('offline'));
+    expect(get(syncing)).toBe(false);
+    expect(get(connectionStatus)).toBe('Offline');
+    emitRsEvent('wire-busy');
+    emitRsEvent('wire-done');
+    emitRsEvent('sync-done');
+    expect(get(syncing)).toBe(false);
+    expect(get(connectionStatus)).toBe('Offline');
+  });
+
+  it('waits for server reachability after the browser comes back online', () => {
+    window.dispatchEvent(new Event('offline'));
+    emitRsEvent('network-offline');
+    window.dispatchEvent(new Event('online'));
+    expect(get(connectionStatus)).toBe('Storage unreachable');
+    emitRsEvent('wire-busy');
+    emitRsEvent('sync-done');
+    expect(get(connectionStatus)).toBe('Storage unreachable');
+    emitRsEvent('network-online');
+    expect(get(connectionStatus)).toBe('Connected');
+  });
+
+  it('does not hide an authorization failure behind restored connectivity', () => {
+    authorizationRequired.set(true);
+    window.dispatchEvent(new Event('offline'));
+    emitRsEvent('network-offline');
+    window.dispatchEvent(new Event('online'));
+    emitRsEvent('network-online');
+    expect(get(connectionStatus)).toBe('Reconnect required');
+  });
+
+  it('cancels the pending activity timer on disconnect', () => {
+    emitRsEvent('wire-busy');
+    emitRsEvent('wire-done');
+    emitRsEvent('disconnected');
+    expect(get(syncing)).toBe(false);
+    expect(get(connectionStatus)).toBe('Not connected');
+  });
+});
+
+describe('storeItem write ordering', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    items.set({});
+  });
+
+  it('enrichment merges against a user edit whose save is still in flight', async () => {
+    const bookmark: BookmarkItem = {
+      id: 'race',
+      type: 'bookmark',
+      title: 'https://example.com',
+      url: 'https://example.com',
+      createdAt: '2026-01-01T00:00:00.000Z',
+    };
+    items.set({ race: bookmark });
+
+    let resolveFetch!: (meta: unknown) => void;
+    mockFetchLinkMetadata.mockReturnValueOnce(
+      new Promise((resolve) => {
+        resolveFetch = resolve;
+      }),
+    );
+    const enrichment = enrichBookmark(bookmark);
+
+    let resolveUserSave!: () => void;
+    mockInbox.store.mockReturnValueOnce(
+      new Promise<void>((resolve) => {
+        resolveUserSave = resolve;
+      }),
+    );
+    const userSave = storeItem({
+      ...bookmark,
+      startsAt: '2026-02-01T10:00:00.000Z',
+    } as BookmarkItem);
+
+    resolveFetch({ description: 'From the page' });
+    await Promise.resolve();
+    resolveUserSave();
+    await userSave;
+    await enrichment;
+
+    expect(get(items).race).toMatchObject({
+      startsAt: '2026-02-01T10:00:00.000Z',
+      description: 'From the page',
+    });
+    const lastWrite = mockInbox.store.mock.calls.at(-1)?.[0];
+    expect(lastWrite).toMatchObject({
+      startsAt: '2026-02-01T10:00:00.000Z',
+      description: 'From the page',
+    });
+  });
+
+  it('starts the write synchronously when nothing is queued for the item', () => {
+    // A pagehide flush calls storeItem as the page unloads; a deferred
+    // write would never reach storage.
+    const p = storeItem(makeTodo('sync', { title: 'A' }));
+    expect(mockInbox.store).toHaveBeenCalledTimes(1);
+    return p;
+  });
+
+  it('updateItem reads the live item only after queued saves have landed', async () => {
+    const todo = makeTodo('chain', { title: 'A' });
+    let resolveFirst!: () => void;
+    mockInbox.store.mockReturnValueOnce(
+      new Promise<void>((resolve) => {
+        resolveFirst = resolve;
+      }),
+    );
+    void storeItem(todo);
+    const second = storeItem({ ...todo, title: 'B' } as InboxItem);
+    const seen: string[] = [];
+    const update = updateItem('chain', (current) => {
+      seen.push((current as { title: string }).title);
+      return null;
+    });
+    resolveFirst();
+    await second;
+    await update;
+    expect(seen).toEqual(['B']);
+  });
+
+  it('a move made while a save is landing files the saved item', async () => {
+    const todo = makeTodo('mv', { title: 'A' });
+    items.set({ mv: todo });
+    collections.set({ c1: makeCollection('c1') });
+    let resolveFirst!: () => void;
+    mockInbox.store.mockReturnValueOnce(
+      new Promise<void>((resolve) => {
+        resolveFirst = resolve;
+      }),
+    );
+    const save = storeItem({ ...todo, title: 'B' } as InboxItem);
+    const move = moveItemToCollection('mv', 'c1');
+    resolveFirst();
+    await save;
+    await move;
+    expect(get(items).mv).toMatchObject({ title: 'B', collectionId: 'c1' });
+    expect(mockInbox.store.mock.calls.at(-1)?.[0]).toMatchObject({
+      title: 'B',
+      collectionId: 'c1',
+    });
+  });
+
+  it('a pin queued behind a delete does not resurrect the item', async () => {
+    const todo = makeTodo('pinned', { title: 'A' });
+    items.set({ pinned: todo });
+    let resolveRemove!: () => void;
+    mockInbox.remove.mockReturnValueOnce(
+      new Promise<void>((resolve) => {
+        resolveRemove = resolve;
+      }),
+    );
+    const removal = deleteItem('pinned', todo);
+    const pin = setItemPinned(todo, true);
+    resolveRemove();
+    await removal;
+    await pin;
+    expect(get(items).pinned).toBeUndefined();
+    expect(mockInbox.store).not.toHaveBeenCalled();
+  });
+
+  it('deleteItem waits for queued saves so none resurrects the item', async () => {
+    const todo = makeTodo('gone', { title: 'A' });
+    let resolveFirst!: () => void;
+    mockInbox.store.mockReturnValueOnce(
+      new Promise<void>((resolve) => {
+        resolveFirst = resolve;
+      }),
+    );
+    void storeItem(todo);
+    const queued = storeItem({ ...todo, title: 'B' } as InboxItem);
+    const removal = deleteItem('gone', todo);
+    resolveFirst();
+    await queued;
+    await removal;
+    // Removes what is stored now (the queued 'B'), not the caller's snapshot.
+    expect(mockInbox.remove).toHaveBeenCalledWith(
+      'gone',
+      expect.objectContaining({ title: 'B' }),
+    );
+    expect(get(items).gone).toBeUndefined();
+  });
+
+  it('a failed save rejects to its caller without blocking the next write', async () => {
+    const todo = makeTodo('fail', { title: 'A' });
+    mockInbox.store.mockRejectedValueOnce(new Error('boom'));
+    const first = storeItem(todo);
+    const second = storeItem({ ...todo, title: 'B' } as InboxItem);
+    await expect(first).rejects.toThrow('boom');
+    await expect(second).resolves.toBeUndefined();
+    expect(get(items).fail).toMatchObject({ title: 'B' });
+  });
+});
+
+describe('updateUserSettings', () => {
+  const inbox = mockInbox as typeof mockInbox & {
+    setUserSettings: ReturnType<typeof vi.fn>;
+  };
+  /** One pending write per call, settled by hand in any order. */
+  function pendingWrites() {
+    const writes: Array<{ resolve: () => void; reject: (e: Error) => void }> =
+      [];
+    inbox.setUserSettings = vi.fn(
+      () =>
+        new Promise<void>((resolve, reject) => {
+          writes.push({ resolve, reject });
+        }),
+    );
+    return writes;
+  }
+
+  beforeEach(() => {
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    // What storage holds: the switch is on.
+    emitModuleChange({
+      relativePath: 'config/user',
+      newValue: { saveArticleText: undefined, theme: 'dark' },
+    });
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+    emitModuleChange({ relativePath: 'config/user', newValue: {} });
+  });
+
+  it('keeps a saved change', async () => {
+    const writes = pendingWrites();
+    const saving = updateUserSettings({ saveArticleText: false });
+    expect(get(userSettings).saveArticleText).toBe(false);
+    writes[0].resolve();
+    await saving;
+    expect(get(userSettings).saveArticleText).toBe(false);
+  });
+
+  it('shows the stored value again after a failed change', async () => {
+    const writes = pendingWrites();
+    const saving = updateUserSettings({ saveArticleText: false });
+    writes[0].reject(new Error('offline'));
+    await expect(saving).rejects.toThrow('offline');
+    expect(get(userSettings)).toEqual({
+      saveArticleText: undefined,
+      theme: 'dark',
+    });
+  });
+
+  it('two quick changes that both fail leave the stored value, in either order', async () => {
+    for (const order of [
+      [0, 1],
+      [1, 0],
+    ]) {
+      const writes = pendingWrites();
+      const off = updateUserSettings({ saveArticleText: false });
+      const on = updateUserSettings({ saveArticleText: undefined });
+      for (const index of order) writes[index].reject(new Error('offline'));
+      await expect(off).rejects.toThrow();
+      await expect(on).rejects.toThrow();
+      // Before the fix, the second call rolled back to the first call's
+      // unsaved "off": the switch showed off while storage said on.
+      expect(get(userSettings).saveArticleText).toBeUndefined();
+    }
+  });
+
+  it('shows what the surviving write stored when only one of two fails', async () => {
+    const writes = pendingWrites();
+    const off = updateUserSettings({ saveArticleText: false });
+    const theme = updateUserSettings({ theme: 'light' } as never);
+    // The later write fails first; the earlier one then succeeds, so
+    // storage holds exactly what the earlier one wrote.
+    writes[1].reject(new Error('offline'));
+    await expect(theme).rejects.toThrow();
+    writes[0].resolve();
+    await off;
+    expect(get(userSettings)).toEqual({
+      saveArticleText: false,
+      theme: 'dark',
+    });
+  });
+
+  it('does not roll back while a later write may still save what is shown', async () => {
+    const writes = pendingWrites();
+    const off = updateUserSettings({ saveArticleText: false });
+    const theme = updateUserSettings({ theme: 'light' } as never);
+    writes[0].reject(new Error('offline'));
+    await expect(off).rejects.toThrow();
+    expect(get(userSettings)).toEqual({
+      saveArticleText: false,
+      theme: 'light',
+    });
+    writes[1].resolve();
+    await theme;
+    // The second write stored the whole settings object as shown.
+    expect(get(userSettings)).toEqual({
+      saveArticleText: false,
+      theme: 'light',
+    });
+  });
+});
+
+describe('syncedThisSession', () => {
+  afterEach(() => {
+    emitRsEvent('disconnected');
+  });
+
+  it('recovers a title only after a complete sync delivers the newer body', async () => {
+    const note = {
+      id: 'replay',
+      type: 'note' as const,
+      title: 'Old',
+      body: 'Cached',
+      createdAt: '2026-08-01T10:00:00.000Z',
+    };
+    const baseline = createCardDraft(note);
+    writeCardDraft({ ...baseline, title: 'Typed' }, localStorage, baseline);
+    mockInbox.getAll.mockResolvedValueOnce({ replay: note });
+    mockInbox.store.mockClear();
+    await rsHandlers.connected();
+    emitRsEvent('sync-done', { completed: false });
+    expect(mockInbox.store).not.toHaveBeenCalled();
+    expect(localStorage.getItem(cardDraftKey(note.id))).not.toBeNull();
+
+    emitModuleChange({
+      relativePath: 'items/replay',
+      newValue: { ...note, body: 'Remote' },
+    });
+    emitRsEvent('sync-done', { completed: true });
+    await vi.waitFor(() =>
+      expect(localStorage.getItem(cardDraftKey(note.id))).toBeNull(),
+    );
+    expect(get(items)[note.id]).toMatchObject({
+      title: 'Typed',
+      body: 'Remote',
+    });
+  });
+
+  it('is false from connecting until a sync has finished', () => {
+    expect(get(syncedThisSession)).toBe(true);
+    emitRsEvent('connected');
+    expect(get(syncedThisSession)).toBe(false);
+    // Cut short: not everything has arrived.
+    emitRsEvent('sync-done', { completed: false });
+    expect(get(syncedThisSession)).toBe(false);
+    emitRsEvent('sync-done', { completed: true });
+    expect(get(syncedThisSession)).toBe(true);
+  });
+
+  it('is true again with no account', () => {
+    emitRsEvent('connected');
+    emitRsEvent('disconnected');
+    expect(get(syncedThisSession)).toBe(true);
+  });
+});
+
+describe('moving boards out of config/app', () => {
+  afterEach(() => {
+    emitRsEvent('disconnected');
+  });
+
+  it('copies them once this session has synced, so the list is the server one', async () => {
+    const board = { id: 's1', name: 'Movies', columns: [], createdAt: '' };
+    mockInbox.storeColumnSet.mockClear();
+    emitRsEvent('connected');
+    await vi.waitFor(() => expect(get(connected)).toBe(true));
+    appConfig.set({ columnSets: [board] });
+    await Promise.resolve();
+    expect(mockInbox.storeColumnSet).not.toHaveBeenCalled();
+
+    emitRsEvent('sync-done', { completed: true });
+    await vi.waitFor(() => expect(get(appConfig).columnSetsMoved).toBe(true));
+    expect(mockInbox.storeColumnSet).toHaveBeenCalledTimes(1);
+    expect(mockInbox.storeColumnSet).toHaveBeenCalledWith(board);
+    expect(get(storedColumnSets)).toEqual({ s1: board });
+    // The old list stays for older versions.
+    expect(get(appConfig).columnSets).toEqual([board]);
+  });
+
+  // The first board copy waits until the test lets it finish.
+  async function startMoveHeldOnFirstCopy(sets: ColumnSet[]) {
+    let finish!: () => void;
+    mockInbox.storeColumnSet.mockClear();
+    mockInbox.storeColumnSet.mockImplementationOnce(
+      () => new Promise<void>((resolve) => (finish = resolve)),
+    );
+    emitRsEvent('connected');
+    await vi.waitFor(() => expect(get(connected)).toBe(true));
+    appConfig.set({ columnSets: sets });
+    emitRsEvent('sync-done', { completed: true });
+    await vi.waitFor(() =>
+      expect(mockInbox.storeColumnSet).toHaveBeenCalledTimes(1),
+    );
+    return () => finish();
+  }
+
+  it('keeps a board another device saved while an earlier one was copied', async () => {
+    const a = { id: 'k-a', name: 'A', columns: [], createdAt: '' };
+    const b = { id: 'k-b', name: 'B', columns: [], createdAt: '' };
+    const finish = await startMoveHeldOnFirstCopy([a, b]);
+    const newer = { ...b, name: 'B, renamed elsewhere' };
+    emitModuleChange({ relativePath: 'boards/k-b', newValue: newer });
+    finish();
+    await vi.waitFor(() => expect(get(appConfig).columnSetsMoved).toBe(true));
+    expect(mockInbox.storeColumnSet).toHaveBeenCalledTimes(1);
+    expect(get(storedColumnSets)['k-b']).toEqual(newer);
+  });
+
+  it('copies the newer version of a board that changed while it was copied', async () => {
+    const v1 = { id: 'r-a', name: 'Old', columns: [], createdAt: '' };
+    const finish = await startMoveHeldOnFirstCopy([v1]);
+    const v2 = { ...v1, name: 'New' };
+    appConfig.set({ columnSets: [v2] });
+    finish();
+    await vi.waitFor(() => expect(get(appConfig).columnSetsMoved).toBe(true));
+    expect(get(storedColumnSets)['r-a']).toEqual(v2);
+    expect(mockInbox.storeColumnSet).toHaveBeenLastCalledWith(v2);
+  });
+
+  it('pauses while an import replaces everything', async () => {
+    const a = { id: 'h-a', name: 'A', columns: [], createdAt: '' };
+    const b = { id: 'h-b', name: 'B', columns: [], createdAt: '' };
+    const finish = await startMoveHeldOnFirstCopy([a, b]);
+    const seen: unknown[] = [];
+    const held = holdColumnSetMove(async () => {
+      seen.push(mockInbox.storeColumnSet.mock.calls.length);
+      // What an import leaves: its own boards, already moved.
+      appConfig.set({ columnSets: [b], columnSetsMoved: true });
+    });
+    await Promise.resolve();
+    expect(seen).toEqual([]);
+    finish();
+    await held;
+    expect(seen).toEqual([1]);
+    expect(mockInbox.storeColumnSet).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('storeArticleText', () => {
+  const inbox = mockInbox as typeof mockInbox & {
+    getTextFile: ReturnType<typeof vi.fn>;
+    storeFile: ReturnType<typeof vi.fn>;
+  };
+  beforeEach(() => {
+    inbox.getTextFile = vi.fn();
+    inbox.storeFile = vi.fn().mockResolvedValue(undefined);
+  });
+
+  it('stores a new copy as UTF-8 markdown without reading anything first', async () => {
+    await storeArticleText('files/a.article.md', 'Café — 日本語');
+    expect(inbox.getTextFile).not.toHaveBeenCalled();
+    const [path, type, data] = inbox.storeFile.mock.calls[0];
+    expect(path).toBe('files/a.article.md');
+    expect(type).toBe('text/markdown; charset=utf-8');
+    expect(new TextDecoder().decode(data)).toBe('Café — 日本語');
+  });
+
+  it('reads the stored copy before replacing it, so the upload is not taken for a new file', async () => {
+    inbox.getTextFile.mockResolvedValue('the old text');
+    await storeArticleText('files/a.article.md', 'the new text', true);
+    // Not from this device's copy alone: fetched when it has none.
+    expect(inbox.getTextFile).toHaveBeenCalledWith('files/a.article.md', false);
+    expect(inbox.storeFile).toHaveBeenCalledTimes(1);
+  });
+
+  it('replaces nothing when the stored copy cannot be read', async () => {
+    inbox.getTextFile.mockResolvedValue(undefined);
+    await expect(
+      storeArticleText('files/a.article.md', 'the new text', true),
+    ).rejects.toThrow('not replaced');
+    inbox.getTextFile.mockRejectedValue(new Error('request failed'));
+    await expect(
+      storeArticleText('files/a.article.md', 'the new text', true),
+    ).rejects.toThrow('not replaced');
+    expect(inbox.storeFile).not.toHaveBeenCalled();
   });
 });
