@@ -10,7 +10,8 @@
     "includes": [
       "**",
       "!packages/rs-module/src/vendor/rs-migrate.ts",
-      "!packages/web/public/atomic-sdk"
+      "!packages/web/public/atomic-sdk",
+      "!tests/e2e/stub/rs-stub"
     ]
   },
   "html": {

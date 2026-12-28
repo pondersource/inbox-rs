@@ -725,6 +725,7 @@ rs.on('disconnected', () => {
   blobLruOrder.length = 0;
   pendingBlobLoads.clear();
   deferredOnlineBlobLoads.clear();
+  for (const path of [...missingFileRetries.keys()]) forgetMissingFile(path);
   revokedBlobPaths.clear();
   locallyWrittenFiles.clear();
   clearPendingChanges();
@@ -1461,6 +1462,34 @@ export async function storeArticleText(
  */
 const deferredOnlineBlobLoads = new Map<string, string | undefined>();
 
+/**
+ * An item can reach this device before the file it points at: another device
+ * uploads the two separately. So ask again a few times for a file the server
+ * did not have yet, then leave it until something asks for it again.
+ */
+const MISSING_FILE_RETRY_DELAYS = [5_000, 20_000, 60_000];
+const missingFileRetries = new Map<
+  string,
+  { count: number; timer?: ReturnType<typeof setTimeout> }
+>();
+
+function scheduleMissingFileRetry(filePath: string, mimeType?: string): void {
+  const retry = missingFileRetries.get(filePath) ?? { count: 0 };
+  const delay = MISSING_FILE_RETRY_DELAYS[retry.count];
+  if (delay === undefined) return;
+  clearTimeout(retry.timer);
+  retry.timer = setTimeout(() => {
+    retry.count++;
+    if (!revokedBlobPaths.has(filePath)) loadFileBlobUrl(filePath, mimeType);
+  }, delay);
+  missingFileRetries.set(filePath, retry);
+}
+
+function forgetMissingFile(filePath: string): void {
+  clearTimeout(missingFileRetries.get(filePath)?.timer);
+  missingFileRetries.delete(filePath);
+}
+
 function retryDeferredBlobLoads(): void {
   if (
     !get(connected) ||
@@ -1526,10 +1555,14 @@ export function loadFileBlobUrl(filePath: string, mimeType?: string): void {
         // A null result after an attempted remote fetch is a genuine failure
         // (remote 404 or fetch error, and no local copy) — record it so grid
         // cards can fall back from a missing thumbnail to the full image.
-        if (get(connected)) markBlobLoadFailed(filePath);
+        if (get(connected)) {
+          markBlobLoadFailed(filePath);
+          scheduleMissingFileRetry(filePath, mimeType);
+        }
         return;
       }
       deferredOnlineBlobLoads.delete(filePath);
+      forgetMissingFile(filePath);
       clearBlobLoadFailed(filePath);
       const old = get(blobUrls)[filePath];
       if (old) URL.revokeObjectURL(old);
@@ -1887,6 +1920,7 @@ function releaseBlobPath(path: string) {
   // Mark as revoked so a concurrent in-flight load for this exact path is
   // ignored on resolution.
   revokedBlobPaths.add(path);
+  forgetMissingFile(path);
 }
 
 /**
