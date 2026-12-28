@@ -2,12 +2,12 @@
   "status": "experimental Ponder Source fork distribution",
   "packages": {
     "core": {
-      "archive": "remotestoragejs-2.0.0-beta.10-pondersource.11-listings.1.tgz",
-      "version": "2.0.0-beta.10-pondersource.11-listings.1",
-      "archiveSha256": "c64d7676ce63580293a2fdd4b8d63df412e136d1b92e6fb9a87b1524dbfa2997",
-      "sourceCommit": "8c47bcfbb6761c00ad697787e81d81e85722b150",
+      "archive": "remotestoragejs-2.0.0-beta.10-pondersource.12.tgz",
+      "version": "2.0.0-beta.10-pondersource.12",
+      "archiveSha256": "393d6c9d05e578fbb1061d2c36abcb7c3a74a72432a97161c902861c30bbd91c",
+      "sourceCommit": "4c1bd158596751ce2335316b345a992761a80cbe",
       "bundle": "release/remotestorage.js",
-      "bundleSha256": "7129134a6e1b7b9e59608ff145df26cc81767751d21fcea243aa7c68131fb054"
+      "bundleSha256": "2a0fb730cc1a5a042f5d3cff388ffa3f22e8ba36349c2ff04229a1afe256ed15"
     },
     "widget": {
       "archive": "remotestorage-widget-1.8.2-pondersource.6-atomic.1.tgz",
