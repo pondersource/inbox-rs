@@ -35,9 +35,6 @@
     "packages/rs-module": {
       "name": "@inbox-rs/rs-module",
       "version": "2.8.0",
-      "dependencies": {
-        "remotestoragejs": "file:../../vendor/remotestoragejs-2.0.0-beta.10-pondersource.10-atomic.1.tgz",
-      },
       "devDependencies": {
         "typescript": "^5.4.0",
         "vitest": "^4.1.2",
@@ -1897,8 +1894,6 @@
     "@eslint/eslintrc/espree": ["espree@10.4.0", "", { "dependencies": { "acorn": "^8.15.0", "acorn-jsx": "^5.3.2", "eslint-visitor-keys": "^4.2.1" } }, "sha512-j6PAQ2uUr79PZhBjP5C5fhl8e39FmRnOjsD5lGnWrFU8i2G776tBK7+nP8KuQUTTyAZUwfQqXAgrVH5MbH9CYQ=="],
 
     "@eslint/eslintrc/strip-json-comments": ["strip-json-comments@3.1.1", "", {}, "sha512-6fPc+R4ihwqP6N/aIv2f1gMH8lOVtWQHoqC4yK6oSDVVocumAsfCqjkXnqiYMhmMwS/mEHLp7Vehlt3ql6lEig=="],
-
-    "@inbox-rs/rs-module/remotestoragejs": ["remotestoragejs@../../vendor/remotestoragejs-2.0.0-beta.10-pondersource.10-atomic.1.tgz", { "dependencies": { "@azure/msal-browser": "4.29.0", "@ng-org/orm": "0.1.2-alpha.25", "@ng-org/shex-orm": "0.1.2-alpha.12", "@ng-org/web": "0.1.2-alpha.17", "esm": "^3.2.25", "oauth4webapi": "3.8.9", "tv4": "^1.3.0", "webfinger.js": "^3.0.6", "xhr2": "^0.2.1" }, "peerDependencies": { "@inrupt/solid-client": "^4.0.0", "@inrupt/solid-client-authn-browser": "^5.0.2" }, "optionalPeers": ["@inrupt/solid-client", "@inrupt/solid-client-authn-browser"] }, "sha512-eU5tVrf9WwYjxM1udoWvJZkl+zDfwKvajkA+eY4K6qMlzUzevpdEdQUPH4hHbQEjqJwYHR1R5ClHfzdJE+xaPQ=="],
 
     "@inbox-rs/web/@pondersource/rs-apps": ["@pondersource/rs-apps@../../vendor/pondersource-rs-apps-1.0.0.tgz", {}, "sha512-wfPocafRKCoeuh4sQYDBA7enUmJz7mIDUaIq+w46jd4gXr0IsZSwXcrHsnlzD+I+3pFNUHaE2WnObA6/tLSKOQ=="],
 

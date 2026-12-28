@@ -23,9 +23,6 @@
     "dev": "tsc --watch",
     "test": "vitest run"
   },
-  "dependencies": {
-    "remotestoragejs": "file:../../vendor/remotestoragejs-2.0.0-beta.10-pondersource.10-atomic.1.tgz"
-  },
   "devDependencies": {
     "typescript": "^5.4.0",
     "vitest": "^4.1.2"
