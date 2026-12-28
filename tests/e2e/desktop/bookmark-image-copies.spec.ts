@@ -210,13 +210,16 @@ test('older bookmarks get their image saved locally, one download at a time, and
       ];
     })
     .toEqual(['files/fine.png', images.gone, undefined]);
-  const file = await serverFile(
-    freshRsUser.username,
-    freshRsToken,
-    'files/fine.png',
-  );
-  expect(file.status).toBe(200);
-  expect(Buffer.from(await file.arrayBuffer()).equals(PNG)).toBe(true);
+  // The item and its file are uploaded separately, in either order.
+  await expect(async () => {
+    const file = await serverFile(
+      freshRsUser.username,
+      freshRsToken,
+      'files/fine.png',
+    );
+    expect(file.status).toBe(200);
+    expect(Buffer.from(await file.arrayBuffer()).equals(PNG)).toBe(true);
+  }).toPass({ timeout: 10_000 });
   await closeSettings(page);
 
   // The saved card shows its own copy and no longer carries the marker.
