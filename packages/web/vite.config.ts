@@ -15,6 +15,12 @@ const { version } = JSON.parse(
 // help. Production builds leave both off — nothing here changes for them.
 const isStaging = process.env.STAGING_BUILD === '1';
 
+// The stubbed browser tests replace rs.js, see tests/e2e/stub/rs-stub/README.md.
+const rsStub = path.resolve(
+  __dirname,
+  '../../tests/e2e/stub/rs-stub/index.mjs',
+);
+
 export default defineConfig(({ command }) => ({
   plugins: [
     svelte(),
@@ -121,6 +127,7 @@ export default defineConfig(({ command }) => ({
     alias: {
       'onnxruntime-node': 'onnxruntime-web',
       sharp: 'onnxruntime-web',
+      ...(process.env.RS_STUB ? { remotestoragejs: rsStub } : {}),
     },
     // Under Vitest, resolve Svelte (and deps) to their browser builds so
     // components can be mounted with the client runtime (mount/flushSync).

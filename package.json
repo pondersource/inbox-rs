@@ -19,6 +19,7 @@
     "build:thunderbird": "bun run --cwd packages/thunderbird build",
     "test": "bun run --cwd packages/rs-module test && bun run --cwd packages/extension test && bun run --cwd packages/thunderbird test && bun run --cwd packages/web test && bun run --cwd scripts test",
     "test:e2e": "bun run --cwd tests/e2e test",
+    "test:e2e:stub": "bun run --cwd tests/e2e test:stub",
     "test:e2e:install": "bun run --cwd tests/e2e test:install",
     "lint": "biome lint",
     "format": "biome format --write",

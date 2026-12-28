@@ -5,6 +5,7 @@
   "type": "module",
   "scripts": {
     "test": "playwright test",
+    "test:stub": "playwright test -c stub",
     "test:install": "playwright install --with-deps chromium webkit",
     "report": "playwright show-report"
   },

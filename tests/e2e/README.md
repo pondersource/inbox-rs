@@ -10,6 +10,10 @@ don't leak into the runtime packages. It imports types from
 `@inbox-rs/rs-module` so the seed helpers stay in sync with the live
 schemas.
 
+The tests in `stub/` are separate: `bun run test:e2e:stub` runs them on a
+stand-in for rs.js, without Docker, a storage server or a build of the web app.
+See [stub/rs-stub/README.md](stub/rs-stub/README.md).
+
 ## What it covers
 
 | Spec | Focus |

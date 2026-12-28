@@ -8,6 +8,16 @@ What is specific to this app. The rules that all our forks share are in
   `main` (`.github/workflows/pages.yml`)
 - **Test the Atomic version:** `node --test tests/atomic/inbox.test.cjs`
 
+## Checks
+
+- `bun run check` and `bun run test`, see [Pre-commit checks](#pre-commit-checks)
+- `bun run test:e2e:stub` for quick browser tests that replace rs.js with
+  [tests/e2e/stub/rs-stub](tests/e2e/stub/rs-stub/README.md). They need no
+  Docker and no build of the web app, only `bun run --cwd packages/rs-module build`
+  and `node scripts/gen-plugin-metadata.mjs` once.
+- `bun run test:e2e` for the browser tests with the real rs.js and a storage
+  server in Docker, see [tests/e2e/README.md](tests/e2e/README.md)
+
 ## Build Artifacts — Keep Off `main`
 
 `dist/` directories and generated files are in `.gitignore` and must **never**

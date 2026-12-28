@@ -176,6 +176,30 @@ jobs:
           retention-days: 7
           if-no-files-found: ignore
 
+  e2e-stub:
+    name: Browser tests with a stand-in for rs.js
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version-file: package.json
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+
+      - run: bun install --frozen-lockfile
+
+      # The web app imports both of these.
+      - run: bun run --cwd packages/rs-module build
+      - run: node scripts/gen-plugin-metadata.mjs
+
+      - name: Install Playwright browser
+        run: bun run --cwd tests/e2e playwright install --with-deps chromium
+
+      - run: bun run test:e2e:stub
+
   extension-submissions:
     name: Extension submissions
     timeout-minutes: 20
