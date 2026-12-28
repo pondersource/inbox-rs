@@ -2,7 +2,12 @@ import { test as base, expect, type Page } from '@playwright/test';
 // @ts-expect-error The shared fixtures have no types.
 import { fixtures } from './rs-stub/playwright.cjs';
 
-type Item = { filePath?: string; completed?: boolean; body?: string };
+type Item = {
+  filePath?: string;
+  completed?: boolean;
+  title?: string;
+  body?: string;
+};
 
 /** The parts of rs-stub/playwright.cjs that the tests here use. */
 type StubFixtures = {
@@ -10,6 +15,8 @@ type StubFixtures = {
   storage: {
     userAddress: string;
     offline: boolean;
+    /** Goes up with every write. */
+    revision: number;
     paths(folder: string): string[];
     read(path: string): string | Buffer | undefined;
     json(path: string): Item;
@@ -50,6 +57,14 @@ function card(page: Page, title: string) {
   return page.getByRole('button', { name: `Open ${title}` });
 }
 
+async function deleteCard(page: Page, title: string): Promise<void> {
+  await card(page, title).click();
+  await page.getByRole('button', { name: 'Card actions', exact: true }).click();
+  await page.getByRole('menuitem', { name: 'Delete card' }).click();
+  await page.getByRole('button', { name: 'Delete', exact: true }).click();
+  await expect(card(page, title)).toHaveCount(0);
+}
+
 /** Wait until there is one card in the storage, and give its path. */
 async function savedItem(storage: StubFixtures['storage']): Promise<string> {
   await expect.poll(() => storage.paths('/inbox/items/')).toHaveLength(1);
@@ -88,11 +103,7 @@ test('a note is saved, edited and deleted', async ({ page, storage }) => {
     .poll(() => storage.json(path).body)
     .toContain('Buy oat milk and bread');
 
-  await card(page, 'Buy oat milk').click();
-  await page.getByRole('button', { name: 'Card actions', exact: true }).click();
-  await page.getByRole('menuitem', { name: 'Delete card' }).click();
-  await page.getByRole('button', { name: 'Delete', exact: true }).click();
-  await expect(card(page, 'Buy oat milk')).toHaveCount(0);
+  await deleteCard(page, 'Buy oat milk');
   await expect.poll(() => storage.paths('/inbox/items/')).toEqual([]);
 });
 
@@ -188,6 +199,147 @@ test('a note made without a network is saved when it is back', async ({
   storage.offline = false;
   await storage.notify();
   await expect.poll(() => storage.paths('/inbox/items/')).toHaveLength(1);
+});
+
+/** Open a card and type at the end of its text. */
+async function typeInCard(page: Page, title: string, text: string) {
+  await card(page, title).click();
+  const dialog = page.getByRole('dialog');
+  await dialog.getByRole('button', { name: 'Visual' }).click();
+  await dialog.locator('.tiptap-editor').click();
+  await page.keyboard.press('Control+End');
+  await page.keyboard.type(text);
+  return dialog;
+}
+
+test.describe('a card changed here and on another device', () => {
+  const path = '/inbox/items/shared';
+  const original = note('shared', 'Call the plumber');
+
+  test.beforeEach(async ({ page, storage }) => {
+    await storage.write(path, original);
+    await page.goto('/');
+    await expect(card(page, 'Call the plumber')).toBeVisible();
+  });
+
+  test('shows the version on the storage, and can put mine back', async ({
+    page,
+    storage,
+  }) => {
+    storage.offline = true;
+    const dialog = await typeInCard(page, 'Call the plumber', ' on Monday');
+    await expect(dialog.getByText('Saved', { exact: true })).toBeVisible();
+    await storage.write(path, { ...original, body: 'Call him on Friday' });
+    storage.offline = false;
+    await storage.notify();
+
+    // The open editor shows it at once, and does not save its old text.
+    const editor = dialog.locator('.tiptap-editor');
+    await expect(editor).toHaveText('Call him on Friday');
+    const notice = page.getByRole('status').filter({ hasText: 'plumber' });
+    await expect(notice).toHaveText(
+      /“Call the plumber” was also changed on another device\. That version is shown now\./,
+    );
+    const { revision } = storage;
+    await dialog.getByRole('button', { name: 'Back', exact: true }).click();
+    await storage.notify();
+    expect(storage.json(path).body).toBe('Call him on Friday');
+    expect(storage.revision).toBe(revision);
+
+    await notice.getByRole('button', { name: 'Use my version' }).click();
+    await expect
+      .poll(() => storage.json(path).body)
+      .toBe('Call the plumber on Monday');
+    await card(page, 'Call the plumber').click();
+    await expect(editor).toHaveText('Call the plumber on Monday');
+  });
+
+  test('text that is still being typed does not overwrite it', async ({
+    page,
+    storage,
+  }) => {
+    storage.offline = true;
+    const dialog = await typeInCard(page, 'Call the plumber', ' on Monday');
+    await expect(dialog.getByText('Saved', { exact: true })).toBeVisible();
+    await storage.write(path, { ...original, body: 'Call him on Friday' });
+    storage.offline = false;
+    await page.keyboard.type(' at noon');
+    await storage.notify();
+    await expect(dialog.locator('.tiptap-editor')).toHaveText(
+      'Call him on Friday',
+    );
+    // Longer than the wait before an edit is saved.
+    await page.waitForTimeout(1500);
+    await storage.notify();
+    expect(storage.json(path).body).toBe('Call him on Friday');
+    await page.getByRole('button', { name: 'Use my version' }).click();
+    await expect
+      .poll(() => storage.json(path).body)
+      .toBe('Call the plumber on Monday at noon');
+  });
+
+  test('closes when it was deleted there, and can come back', async ({
+    page,
+    storage,
+  }) => {
+    storage.offline = true;
+    const dialog = await typeInCard(page, 'Call the plumber', ' on Monday');
+    await expect(dialog.getByText('Saved', { exact: true })).toBeVisible();
+    await storage.remove(path);
+    storage.offline = false;
+    await storage.notify();
+    await expect(dialog).toHaveCount(0);
+    await expect(card(page, 'Call the plumber')).toHaveCount(0);
+    await expect(
+      page.getByText('“Call the plumber” was deleted on another device.'),
+    ).toBeVisible();
+
+    await page.getByRole('button', { name: 'Use my version' }).click();
+    await expect(card(page, 'Call the plumber')).toBeVisible();
+    await expect
+      .poll(() => storage.paths('/inbox/items/').map((p) => storage.json(p)))
+      .toMatchObject([{ body: 'Call the plumber on Monday' }]);
+  });
+
+  test('comes back when it was deleted here, and stays', async ({
+    page,
+    storage,
+  }) => {
+    storage.offline = true;
+    await deleteCard(page, 'Call the plumber');
+    await storage.write(path, { ...original, body: 'Call him on Friday' });
+    storage.offline = false;
+    await storage.notify();
+    await expect(card(page, 'Call the plumber')).toBeVisible();
+    await expect(
+      page.getByText(
+        '“Call the plumber” was changed on another device, so it was not deleted.',
+      ),
+    ).toBeVisible();
+
+    await page.reload();
+    await card(page, 'Call the plumber').click();
+    await expect(page.getByRole('dialog')).toContainText('Call him on Friday');
+    expect(storage.json(path).body).toBe('Call him on Friday');
+  });
+
+  test('keeps both edits when they do not touch', async ({ page, storage }) => {
+    storage.offline = true;
+    const dialog = await typeInCard(page, 'Call the plumber', ' on Monday');
+    await expect(dialog.getByText('Saved', { exact: true })).toBeVisible();
+    await dialog.getByRole('button', { name: 'Back', exact: true }).click();
+    await storage.write(path, { ...original, title: 'Leaking tap' });
+    storage.offline = false;
+    await storage.notify();
+    await expect(card(page, 'Leaking tap')).toBeVisible();
+    await expect
+      .poll(() => storage.json(path))
+      .toMatchObject({
+        title: 'Leaking tap',
+        body: 'Call the plumber on Monday',
+      });
+    await expect(page.getByText('on another device')).toHaveCount(0);
+  });
 });
 
 test.describe('without a connection', () => {

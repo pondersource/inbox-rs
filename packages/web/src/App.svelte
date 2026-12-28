@@ -25,6 +25,7 @@
   } from './lib/capture';
   import { settingsRequest } from './lib/settings-request';
   import { loadLazy } from './lib/lazy-load';
+  import { replacedCards } from './lib/conflict-notice';
   import { showToast } from './lib/toast';
   import { parseHash, formatRoute, pageUsesFilters, type Page, type Route } from './lib/route';
   import { itemIdFromHref } from './lib/item-links';
@@ -131,14 +132,20 @@
   const shownItemId = $derived(route.page === 'item' ? route.itemId : viewingItemId);
   // Keep the card up for the moment between its deletion and closing.
   let itemSnapshot = $state<InboxItem | null>(null);
+  let seenReplaced = 0;
   $effect(() => {
     if (!shownItemId) {
       itemSnapshot = null;
       return;
     }
     const live = $items[shownItemId];
+    const replaced = $replacedCards[shownItemId] ?? 0;
     if (live) {
       itemSnapshot = live;
+      seenReplaced = replaced;
+    } else if (itemSnapshot?.id === shownItemId && replaced !== seenReplaced) {
+      // Deleted on another device while it was edited here; a notice says so.
+      closeViewModal();
     } else if (!$restoring && itemSnapshot?.id !== shownItemId) {
       // Loaded, and it was never there: a link to something since deleted.
       showToast('That item no longer exists.');

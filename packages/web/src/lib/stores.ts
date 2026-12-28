@@ -19,10 +19,26 @@ import {
   applyStoredCalendarAccounts,
   attachCalendarAccountBackend,
 } from './calendar-accounts';
+import {
+  applyCardEdits,
+  clearCardDraft,
+  createCardDraft,
+  readCardDraft,
+} from './card-draft';
 import { replayCardDrafts } from './card-draft-recovery';
 import { cleanForStorage } from './clean-for-storage';
 import { pinItemsFirst } from './collection-todos';
-import { mergeConflictEvent } from './merge-conflict';
+import {
+  markCardReplaced,
+  noticeReplaced,
+  resolveConflict,
+} from './conflict-notice';
+import {
+  type Doc,
+  isDoc,
+  mergeConflict,
+  mergeConflictEvent,
+} from './merge-conflict';
 import { getNetworkQuality } from './network';
 import { todayStart } from './now';
 import { consumeFreshAuthorization } from './oauth-state';
@@ -942,11 +958,106 @@ if (inboxRef) {
     scheduleChangeFlush();
   }
 
+  /**
+   * Another device saved this document first, and its version replaced ours.
+   * Returns the version to show. Settings merge further down, and the other
+   * documents without an editor just take the new version.
+   */
+  function settleConflict(path: string, event: ChangeEvent): unknown {
+    const { newValue: remote, lastCommonValue: base } = event;
+    const [folder, id = ''] = path.split('/');
+    if (!['items', 'collections', 'groups', 'boards'].includes(folder))
+      return remote;
+    let local = event.oldValue;
+    if (folder === 'items' && isDoc(local)) {
+      // Text typed since the last save belongs to our version too.
+      const item = local as unknown as InboxItem;
+      const typed = readCardDraft(item, localStorage);
+      if (typed) {
+        local = applyCardEdits(
+          item,
+          typed.draft,
+          typed.baseline ?? createCardDraft(item),
+        );
+      }
+    }
+    const { value, save, replaced } = resolveConflict(local, remote, base);
+    const store = (doc: Doc): Promise<unknown> => {
+      const clean = doc as never;
+      if (folder === 'items') return storeItem(clean);
+      if (folder === 'collections') return storeCollection(clean);
+      return folder === 'groups' ? storeGroup(clean) : storeColumnSet(clean);
+    };
+    if (save && value) {
+      store(value).catch((e) =>
+        console.error('[inbox] failed to save a merged conflict:', e),
+      );
+    }
+    if (!replaced) return value;
+
+    if (folder === 'items') {
+      markCardReplaced(id);
+      clearCardDraft(id, localStorage);
+    }
+    const mine = isDoc(local) ? local : null;
+    const shown = mine ?? value ?? {};
+    const name = `“${shown.title || shown.name || 'Untitled'}”`;
+    if (!mine) {
+      noticeReplaced({
+        message: `${name} was changed on another device, so it was not deleted.`,
+      });
+    } else if (value) {
+      noticeReplaced({
+        message: `${name} was also changed on another device. That version is shown now.`,
+        restore: async () => {
+          const mineOver = (current: unknown) =>
+            mergeConflict(
+              mine,
+              isDoc(current) ? current : {},
+              isDoc(base) ? base : {},
+            );
+          if (folder === 'items') {
+            await updateItem(id, (now) =>
+              now ? (mineOver(now) as unknown as InboxItem) : null,
+            );
+            return;
+          }
+          const current =
+            folder === 'collections'
+              ? get(collections)[id]
+              : folder === 'groups'
+                ? get(groups)[id]
+                : get(storedColumnSets)[id];
+          if (current) await store(mineOver(current));
+        },
+      });
+    } else {
+      // The files of a card are deleted along with it, and deleting a
+      // collection moves its cards, so only a plain card can come back.
+      const canRestore = folder === 'items' && !mine.filePath;
+      noticeReplaced({
+        message: `${name} was deleted on another device.`,
+        restore: canRestore
+          ? async () => {
+              const item = mine as unknown as InboxItem;
+              await storeItem(item);
+              if (item.collectionId)
+                await moveItemToCollection(id, item.collectionId);
+            }
+          : undefined,
+      });
+    }
+    return value;
+  }
+
   const applyChange = (rawEvent: unknown) => {
     const event = rawEvent as ChangeEvent;
     if (!event || event.origin === 'window') return;
     const path: string = event.relativePath || '';
-    const value = event.newValue;
+    const value =
+      event.origin === 'conflict'
+        ? settleConflict(path, event)
+        : event.newValue;
 
     if (path.startsWith('items/')) {
       const key = path.slice('items/'.length);
@@ -956,6 +1067,7 @@ if (inboxRef) {
       } else if (!value) {
         queueItemChange(key, null, event.origin);
       }
+      if (event.origin === 'conflict') flushPendingItemChanges();
     } else if (path.startsWith('collections/')) {
       const key = path.slice('collections/'.length);
       if (value && typeof value === 'object' && 'id' in value) {
@@ -1014,7 +1126,7 @@ if (inboxRef) {
       }
     } else if (path.startsWith('calendar-accounts/')) {
       // A missing value is only a removal when it comes from the server.
-      if (value || event.origin === 'remote') {
+      if (value || event.origin !== 'local') {
         applyCalendarAccountChange(
           path.slice('calendar-accounts/'.length),
           value ?? null,
@@ -1064,8 +1176,9 @@ if (inboxRef) {
   };
   inboxRef.onChange(applyChange);
 
-  // Our remotestorage.js build holds back a save the server refused until the
-  // app settles it. Wait for the conflict event that follows the error (10 ms
+  // A refused save normally ends in a conflict event, handled above. On storage
+  // that gives no revisions, our remotestorage.js build holds the save back
+  // until the app settles it. Wait for the conflict event that follows the error (10 ms
   // later), so that the settings merge above has been stored first.
   rs.on('error', (error: unknown) => {
     const path = parkedWritePath(error);

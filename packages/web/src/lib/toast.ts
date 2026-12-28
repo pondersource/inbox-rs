@@ -15,13 +15,14 @@ let timer: ReturnType<typeof setTimeout> | undefined;
 export function showToast(
   message: string,
   action?: { label: string; run: () => void },
+  timeoutMs = TIMEOUT_MS,
 ): void {
   if (timer) clearTimeout(timer);
   const id = ++seq;
   toast.set({ id, message, action });
   timer = setTimeout(() => {
     toast.update((t) => (t?.id === id ? null : t));
-  }, TIMEOUT_MS);
+  }, timeoutMs);
 }
 
 export function dismissToast(): void {
