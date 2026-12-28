@@ -1,4 +1,5 @@
 <script lang="ts">
+  import RemoteStorage from 'remotestoragejs';
   import rs from '../lib/rs';
   import type { SectionId } from '../lib/settings-sections';
   import { authorizationRequired, connected, connectionStatus, userAddress, userSettings } from '../lib/stores';
@@ -17,13 +18,14 @@
     : localPart.toUpperCase() || '?');
   const initials = $derived($userSettings.abbreviation?.slice(0, 2) || automaticInitials);
 
-  // Choosing a Solid pod, or a login that failed, needs the storage widget,
-  // which lives in the Account settings.
+  // Choosing a Solid pod, finishing an LWS login, or a login that failed, needs
+  // the storage widget, which lives in the Account settings.
   $effect(() => {
     const reveal = () => onopensettings('account');
     const revealFailedLogin = () => { if (!$connected) reveal(); };
     rs.on('pod-not-selected', reveal);
     rs.on('error', revealFailedLogin);
+    if (RemoteStorage.LWS?.isRedirect(window.location.href)) reveal();
     return () => {
       rs.removeEventListener('pod-not-selected', reveal);
       rs.removeEventListener('error', revealFailedLogin);
