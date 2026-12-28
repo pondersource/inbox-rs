@@ -612,13 +612,16 @@ test('a captured link keeps its own copy of the preview image, which outlives th
     .toBeTruthy();
   expect(stored?.filePath).toBe(`files/${stored?.id}.png`);
   expect(stored).toMatchObject({ mimeType: 'image/png', ogImage: image });
-  const file = await serverFile(
-    freshRsUser.username,
-    freshRsToken,
-    stored?.filePath as string,
-  );
-  expect(file.status).toBe(200);
-  expect(Buffer.from(await file.arrayBuffer()).equals(PNG)).toBe(true);
+  // The item and its file are uploaded separately, in either order.
+  await expect(async () => {
+    const file = await serverFile(
+      freshRsUser.username,
+      freshRsToken,
+      stored?.filePath as string,
+    );
+    expect(file.status).toBe(200);
+    expect(Buffer.from(await file.arrayBuffer()).equals(PNG)).toBe(true);
+  }).toPass({ timeout: 10_000 });
 
   // The original goes away. After a reload the card still has its image.
   await page.unroute(image);
@@ -778,10 +781,13 @@ test('with image copies turned off, a saved link shows its image from the site a
     })
     .toBe(false);
   expect(downloads).toHaveLength(0);
-  const items = await getInboxItems(freshRsUser, freshRsToken);
-  const stored = items.find((item) => (item as { url?: string }).url === url);
-  expect(stored).toMatchObject({ ogImage: image });
-  expect((stored as { filePath?: string }).filePath).toBeUndefined();
+  // The link is uploaded first without its preview, then again with it.
+  await expect(async () => {
+    const items = await getInboxItems(freshRsUser, freshRsToken);
+    const stored = items.find((item) => (item as { url?: string }).url === url);
+    expect(stored).toMatchObject({ ogImage: image });
+    expect((stored as { filePath?: string }).filePath).toBeUndefined();
+  }).toPass({ timeout: 10_000 });
 
   assertNoConsoleErrors(log);
 });
