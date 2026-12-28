@@ -14,6 +14,7 @@
     type CardDraft,
   } from '../lib/card-draft';
   import { lockText } from '../lib/calendar-sync';
+  import { watchReplaced } from '../lib/conflict-notice';
   import { updateItem } from '../lib/stores';
   import MarkdownContentField from './add-entry/MarkdownContentField.svelte';
 
@@ -86,6 +87,9 @@
   let saveTimer: ReturnType<typeof setTimeout> | undefined;
   let savePromise: Promise<void> | null = null;
   let discarded = false;
+  // Another device's version took the place of the one being edited here.
+  const replaced = watchReplaced(initialItem.id);
+  const replacedCount = replaced.count;
 
   status = recovered ? 'restored' : 'saved';
 
@@ -115,7 +119,14 @@
     };
   }
 
+  /** The version just taken from another device, until something is typed. */
+  let taken: CardDraft | null = null;
+
   function scheduleSave() {
+    // The visual editor also reports a change when it shows that version.
+    // Saving it again could overtake an edit on the device it came from.
+    if (taken && draftsEqual(draft, taken)) return;
+    taken = null;
     revision += 1;
     status = 'pending';
     writeCardDraft(draft, localStorage, $state.snapshot(syncedDraft));
@@ -222,7 +233,7 @@
   // draft, where it never synced until this exact card was reopened on this
   // exact device. Fire the save instead; the write outlives the component.
   onDestroy(() => {
-    if (discarded || !hasPendingEdit()) {
+    if (discarded || replaced.take() || !hasPendingEdit()) {
       if (saveTimer) clearTimeout(saveTimer);
       return;
     }
@@ -265,8 +276,22 @@
   // without clobbering fields the user has edited locally.
   $effect(() => {
     const external = item;
+    void $replacedCount;
     currentItem = external;
     untrack(() => {
+      if (replaced.take()) {
+        // Text typed here was written for the replaced version: saving it
+        // would undo the other device's change. The notice can bring it back.
+        if (saveTimer) clearTimeout(saveTimer);
+        saveTimer = undefined;
+        persistedRevision = revision;
+        draft = createCardDraft(external);
+        syncedDraft = createCardDraft(external);
+        taken = createCardDraft(external);
+        clearCardDraft(external.id, localStorage);
+        status = 'saved';
+        return;
+      }
       if (revision > persistedRevision) {
         const merged = mergeExternalCardDraft(
           draft,

@@ -1,9 +1,9 @@
-type Doc = Record<string, unknown>;
+export type Doc = Record<string, unknown>;
 
-const isDoc = (v: unknown): v is Doc =>
+export const isDoc = (v: unknown): v is Doc =>
   !!v && typeof v === 'object' && !Array.isArray(v);
 
-function same(a: unknown, b: unknown): boolean {
+export function same(a: unknown, b: unknown): boolean {
   if (a === b) return true;
   if (Array.isArray(a) && Array.isArray(b)) {
     return a.length === b.length && a.every((v, i) => same(v, b[i]));
@@ -46,6 +46,17 @@ export function mergeConflict(local: Doc, remote: Doc, base: Doc = {}): Doc {
     }
   }
   return merged;
+}
+
+/** `remote` with the entries this device added and removed since `base`. */
+export function mergeStringLists(
+  local: string[],
+  remote: string[],
+  base: string[],
+): string[] {
+  const kept = remote.filter((e) => local.includes(e) || !base.includes(e));
+  const added = local.filter((e) => !base.includes(e) && !remote.includes(e));
+  return [...kept, ...added];
 }
 
 /** The merge for a conflict event, or null when it isn't one to merge. */
