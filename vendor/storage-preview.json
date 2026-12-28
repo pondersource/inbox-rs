@@ -2,23 +2,22 @@
   "status": "experimental Ponder Source fork distribution",
   "packages": {
     "core": {
-      "archive": "remotestoragejs-2.0.0-beta.10-pondersource.9-preview.9.tgz",
-      "version": "2.0.0-beta.10-pondersource.9-preview.9",
-      "archiveSha256": "60ae5c01cf5bedf51651f5e0743cc5399b3ea32fdbbdd52a228b3532833902a8",
-      "sourceCommit": "47cf02b312902298efcbfc8c7c6cd1bfb637e11c",
-      "sourceSha256": "0bbb41e92a042947ba9935083efdf68681b44e18341e0a180b065587d7a8ac10",
+      "archive": "remotestoragejs-2.0.0-beta.10-pondersource.12.tgz",
+      "version": "2.0.0-beta.10-pondersource.12",
+      "archiveSha256": "393d6c9d05e578fbb1061d2c36abcb7c3a74a72432a97161c902861c30bbd91c",
+      "sourceCommit": "4c1bd158596751ce2335316b345a992761a80cbe",
       "bundle": "release/remotestorage.js",
-      "bundleSha256": "88de6672376fc2d5a38cdd2ba0320c095e0d7987e35ad5d7e6fbb996a68b3065"
+      "bundleSha256": "2a0fb730cc1a5a042f5d3cff388ffa3f22e8ba36349c2ff04229a1afe256ed15"
     },
     "widget": {
-      "archive": "remotestorage-widget-1.8.2-pondersource.6-preview.11.tgz",
-      "version": "1.8.2-pondersource.6-preview.11",
-      "archiveSha256": "89b848d3ce4c8b023dd367fbfd6497a2e0b21b9416242dfb2cff2482610342ac",
-      "sourceCommit": "bce15da652105ddfcface5463b31468559b7c356",
-      "sourceSha256": "11d8a22991ef563e989f4161b1679b176349258d397769bb54dfb5835647da0d",
+      "archive": "remotestorage-widget-1.8.2-pondersource.6-atomic.1.tgz",
+      "version": "1.8.2-pondersource.6-atomic.1",
+      "archiveSha256": "b2ce6dcd8c7a6df99ea455c4a58a084df7de228d4900085f67188b4dc1ae7289",
+      "sourceCommit": "e3df8921fb560a9855b9f72fc51ece9eede51825",
+      "sourceSha256": "c0d9503c710cd12dd77817f513ffb40bfb1a11e71592f3713a21677883cde16d",
       "bundle": "build/widget.js",
-      "bundleSha256": "40f02559d3be61d1efca9672e28bac906cf7045396e7058b163ac30cd9ad8717",
-      "bundleBytes": 121949
+      "bundleSha256": "061ccdc256c6a4a0b8ebbcd3d6269cc68a0dcccab1b86ff410689997cd05c3bb",
+      "bundleBytes": 125194
     }
   }
 }

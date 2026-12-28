@@ -49,6 +49,35 @@ describe('UserMenu connection status', () => {
     host.remove();
   });
 
+  it('opens the account settings to finish an LWS login', () => {
+    const open = vi.fn();
+    const visit = (state: string) => {
+      window.history.replaceState(null, '', `/?code=abc&state=${state}`);
+      const menu = mount(UserMenu, {
+        target: host,
+        props: { onopensettings: open },
+      });
+      flushSync();
+      unmount(menu);
+    };
+    sessionStorage.setItem(
+      'remotestorage:lws:openid-pending',
+      JSON.stringify({
+        state: 'own',
+        redirectUri: `${window.location.origin}/`,
+      }),
+    );
+    try {
+      visit('forged');
+      expect(open).not.toHaveBeenCalled();
+      visit('own');
+      expect(open).toHaveBeenCalledWith('account');
+    } finally {
+      sessionStorage.clear();
+      window.history.replaceState(null, '', '/');
+    }
+  });
+
   function trigger() {
     return host.querySelector('button.trigger') as HTMLButtonElement;
   }

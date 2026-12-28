@@ -60,6 +60,29 @@ function isLibraryPkceCallback(params: URLSearchParams): boolean {
   }
 }
 
+/** LWS and OneDrive only become the stored backend once their login is
+ * complete, so the callback of a first login arrives before that. Each keeps a
+ * record of the login in progress, and checks the callback against it. */
+function isPendingProviderCallback(url: URL): boolean {
+  const read = (key: string) =>
+    JSON.parse(sessionStorage.getItem(key) ?? 'null');
+  try {
+    const lws = read('remotestorage:lws:openid-pending');
+    if (lws?.state && url.searchParams.get('state') === lws.state) return true;
+    // OneDrive logs in through a popup, which loads this app.
+    const popup = read('remotestorage:onedrive-popup');
+    const age = Date.now() - popup?.created;
+    return (
+      !!window.opener &&
+      popup?.url === url.origin + url.pathname &&
+      age >= 0 &&
+      age < 10 * 60 * 1000
+    );
+  } catch {
+    return false;
+  }
+}
+
 /** Set when this page load carries a trusted OAuth callback — i.e. the user
  * just authorized, as opposed to a page load that resumes a stored session. */
 let freshAuthorization = false;
@@ -113,7 +136,7 @@ export function guardOAuthCallback(): void {
   )
     return;
 
-  if (backendChecksCallback()) return;
+  if (backendChecksCallback() || isPendingProviderCallback(url)) return;
   if (isLibraryPkceCallback(params)) {
     freshAuthorization = !params.has('error') && !!params.get('code');
     return;

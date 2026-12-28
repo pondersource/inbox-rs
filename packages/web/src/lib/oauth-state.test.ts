@@ -89,6 +89,41 @@ describe('OAuth callback state validation', () => {
     }
   });
 
+  it('leaves a first LWS login, only with its own state', () => {
+    sessionStorage.setItem(
+      'remotestorage:lws:openid-pending',
+      JSON.stringify({ state: 'own' }),
+    );
+    window.history.replaceState(null, '', '/?code=abc&state=own&iss=x');
+    guardOAuthCallback();
+    expect(window.location.search).toBe('?code=abc&state=own&iss=x');
+
+    window.history.replaceState(null, '', '/?code=abc&state=forged');
+    guardOAuthCallback();
+    expect(window.location.search).toBe('');
+  });
+
+  it('leaves a first OneDrive login only in its recent popup', () => {
+    const callback = '#code=abc&state=msal';
+    const visit = (created: number) => {
+      sessionStorage.setItem(
+        'remotestorage:onedrive-popup',
+        JSON.stringify({ url: `${window.location.origin}/`, created }),
+      );
+      window.history.replaceState(null, '', `/${callback}`);
+      guardOAuthCallback();
+      return window.location.hash;
+    };
+    expect(visit(Date.now())).toBe('');
+    vi.stubGlobal('opener', window);
+    try {
+      expect(visit(Date.now())).toBe(callback);
+      expect(visit(Date.now() - 11 * 60 * 1000)).toBe('');
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it("accepts the library's own code flow only with its state", () => {
     sessionStorage.setItem('remotestorage:codeVerifier', 'verifier');
     sessionStorage.setItem('remotestorage:state', 'own');
