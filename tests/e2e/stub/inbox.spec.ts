@@ -57,6 +57,14 @@ function card(page: Page, title: string) {
   return page.getByRole('button', { name: `Open ${title}` });
 }
 
+async function deleteCard(page: Page, title: string): Promise<void> {
+  await card(page, title).click();
+  await page.getByRole('button', { name: 'Card actions', exact: true }).click();
+  await page.getByRole('menuitem', { name: 'Delete card' }).click();
+  await page.getByRole('button', { name: 'Delete', exact: true }).click();
+  await expect(card(page, title)).toHaveCount(0);
+}
+
 /** Wait until there is one card in the storage, and give its path. */
 async function savedItem(storage: StubFixtures['storage']): Promise<string> {
   await expect.poll(() => storage.paths('/inbox/items/')).toHaveLength(1);
@@ -95,11 +103,7 @@ test('a note is saved, edited and deleted', async ({ page, storage }) => {
     .poll(() => storage.json(path).body)
     .toContain('Buy oat milk and bread');
 
-  await card(page, 'Buy oat milk').click();
-  await page.getByRole('button', { name: 'Card actions', exact: true }).click();
-  await page.getByRole('menuitem', { name: 'Delete card' }).click();
-  await page.getByRole('button', { name: 'Delete', exact: true }).click();
-  await expect(card(page, 'Buy oat milk')).toHaveCount(0);
+  await deleteCard(page, 'Buy oat milk');
   await expect.poll(() => storage.paths('/inbox/items/')).toEqual([]);
 });
 
@@ -272,6 +276,51 @@ test.describe('a card changed here and on another device', () => {
     await expect
       .poll(() => storage.json(path).body)
       .toBe('Call the plumber on Monday at noon');
+  });
+
+  test('closes when it was deleted there, and can come back', async ({
+    page,
+    storage,
+  }) => {
+    storage.offline = true;
+    const dialog = await typeInCard(page, 'Call the plumber', ' on Monday');
+    await expect(dialog.getByText('Saved', { exact: true })).toBeVisible();
+    await storage.remove(path);
+    storage.offline = false;
+    await storage.notify();
+    await expect(dialog).toHaveCount(0);
+    await expect(card(page, 'Call the plumber')).toHaveCount(0);
+    await expect(
+      page.getByText('“Call the plumber” was deleted on another device.'),
+    ).toBeVisible();
+
+    await page.getByRole('button', { name: 'Use my version' }).click();
+    await expect(card(page, 'Call the plumber')).toBeVisible();
+    await expect
+      .poll(() => storage.paths('/inbox/items/').map((p) => storage.json(p)))
+      .toMatchObject([{ body: 'Call the plumber on Monday' }]);
+  });
+
+  test('comes back when it was deleted here, and stays', async ({
+    page,
+    storage,
+  }) => {
+    storage.offline = true;
+    await deleteCard(page, 'Call the plumber');
+    await storage.write(path, { ...original, body: 'Call him on Friday' });
+    storage.offline = false;
+    await storage.notify();
+    await expect(card(page, 'Call the plumber')).toBeVisible();
+    await expect(
+      page.getByText(
+        '“Call the plumber” was changed on another device, so it was not deleted.',
+      ),
+    ).toBeVisible();
+
+    await page.reload();
+    await card(page, 'Call the plumber').click();
+    await expect(page.getByRole('dialog')).toContainText('Call him on Friday');
+    expect(storage.json(path).body).toBe('Call him on Friday');
   });
 
   test('keeps both edits when they do not touch', async ({ page, storage }) => {

@@ -114,3 +114,42 @@ test('a card deleted on another device closes, and can come back', async ({
     .poll(() => bodies(user, token), { timeout: 45_000 })
     .toEqual(['Call the dentist on Monday']);
 });
+
+test('a card deleted here but changed on another device comes back', async ({
+  context,
+  freshRsUser: user,
+  freshRsToken: token,
+  webOrigin,
+}) => {
+  test.setTimeout(120_000);
+  await putInboxItem(user, token, { item: note });
+  await seedRsSession(context, user, token, { clientOrigin: webOrigin });
+  const page = await context.newPage();
+  await page.goto(webOrigin);
+  await card(page).click();
+  await page.getByRole('button', { name: 'Card actions', exact: true }).click();
+  await context.setOffline(true);
+  await page.getByRole('menuitem', { name: 'Delete card' }).click();
+  await page.getByRole('button', { name: 'Delete', exact: true }).click();
+  await expect(card(page)).toHaveCount(0);
+  await putInboxItem(user, token, {
+    item: { ...note, body: 'Went on Friday' },
+  });
+  await reconnect(context, page);
+
+  await expect(
+    page.getByText(
+      '“Dentist” was changed on another device, so it was not deleted.',
+    ),
+  ).toBeVisible({ timeout: 45_000 });
+  await expect(card(page)).toBeVisible();
+
+  // It has to be there after the next sync too, not only from the cache.
+  await page.reload();
+  await expect(
+    page.getByRole('button', { name: 'User menu — connected' }),
+  ).toBeVisible({ timeout: 45_000 });
+  await card(page).click();
+  await expect(page.getByRole('dialog')).toContainText('Went on Friday');
+  expect(await bodies(user, token)).toEqual(['Went on Friday']);
+});
