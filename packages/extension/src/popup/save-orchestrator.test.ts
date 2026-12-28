@@ -25,7 +25,7 @@ vi.mock('webextension-polyfill', () => ({
 vi.stubGlobal('fetch', mockFetch);
 
 import { DirectRS } from '../lib/rs';
-import { runSaveNote, runSavePage } from './save-orchestrator';
+import { runSaveNote, runSavePage, runSavePageText } from './save-orchestrator';
 
 function makeRS(): DirectRS {
   return new DirectRS({
@@ -60,6 +60,20 @@ const baseNoteParams = {
 describe('runSavePage', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+  });
+
+  it('puts the Tags field on the bookmark, and none when it is blank', async () => {
+    mockFetch.mockResolvedValue({ ok: true });
+    const rs = makeRS();
+
+    await runSavePage({ rs, ...basePageParams, tags: 'reading #Later' });
+    await runSavePage({ rs, ...basePageParams, tags: '  ' });
+
+    const puts = mockFetch.mock.calls.filter(
+      ([, init]) => init?.method === 'PUT',
+    );
+    expect(JSON.parse(puts[0]?.[1].body).tags).toEqual(['reading', 'later']);
+    expect(JSON.parse(puts[1]?.[1].body)).not.toHaveProperty('tags');
   });
 
   it('returns ok:true on a successful bookmark save', async () => {
@@ -221,7 +235,7 @@ describe('runSavePage', () => {
     expect(bookmark.id).toBe('shared-id');
   });
 
-  it('persists pageNote into the saved bookmark description', async () => {
+  it('persists pageNote into the saved bookmark body', async () => {
     mockFetch.mockResolvedValue({ ok: true });
     const rs = makeRS();
 
@@ -233,8 +247,30 @@ describe('runSavePage', () => {
     });
 
     const stored = JSON.parse(mockFetch.mock.calls[0]?.[1].body);
-    expect(stored.description).toContain('My note');
-    expect(stored.description).toContain('OG description');
+    expect(stored.body).toBe('My note');
+    expect(stored.description).toBe('OG description');
+  });
+
+  it("schedules the bookmark from the page's event metadata", async () => {
+    mockFetch.mockResolvedValue({ ok: true });
+    const rs = makeRS();
+
+    await runSavePage({
+      ...basePageParams,
+      rs,
+      event: {
+        name: 'Gig',
+        startDate: '2026-11-20T19:00:00Z',
+        endDate: '2026-11-20T21:30:00Z',
+        location: 'Town Hall',
+      },
+    });
+
+    const stored = JSON.parse(mockFetch.mock.calls[0]?.[1].body);
+    expect(stored.startsAt).toBe('2026-11-20T19:00:00.000Z');
+    expect(stored.endsAt).toBe('2026-11-20T21:30:00.000Z');
+    expect(stored.scheduleKind).toBe('event');
+    expect(stored.location).toBe('Town Hall');
   });
 });
 
@@ -257,6 +293,16 @@ describe('runSaveNote', () => {
         headers: expect.objectContaining({ Authorization: 'Bearer tok' }),
       }),
     );
+  });
+
+  it('puts the Tags field on the note, cleaned', async () => {
+    mockFetch.mockResolvedValue({ ok: true });
+    const rs = makeRS();
+
+    await runSaveNote({ rs, ...baseNoteParams, tags: 'Garden, #buy garden' });
+
+    const stored = JSON.parse(mockFetch.mock.calls[0]?.[1].body);
+    expect(stored.tags).toEqual(['garden', 'buy']);
   });
 
   it('produces a NoteItem with the expected shape', async () => {
@@ -295,8 +341,25 @@ describe('runSaveNote', () => {
     });
 
     const stored = JSON.parse(mockFetch.mock.calls[0]?.[1].body);
-    expect(stored.title).toBe(longBody.slice(0, 50));
+    expect(stored.title).toBe(`${longBody.slice(0, 50)}…`);
     expect(stored.body).toBe(longBody);
+  });
+
+  it('uses only the first body line as the title when title is empty', async () => {
+    mockFetch.mockResolvedValue({ ok: true });
+    const rs = makeRS();
+    const body = 'a short title\nand some more text about stuff';
+
+    await runSaveNote({
+      rs,
+      ...baseNoteParams,
+      noteTitle: '',
+      noteBody: body,
+    });
+
+    const stored = JSON.parse(mockFetch.mock.calls[0]?.[1].body);
+    expect(stored.title).toBe('a short title');
+    expect(stored.body).toBe(body);
   });
 
   it('trims whitespace-only title and body', async () => {
@@ -359,5 +422,118 @@ describe('runSaveNote', () => {
         runSaveNote({ rs, ...baseNoteParams }),
       ).resolves.toMatchObject({ ok: false });
     }
+  });
+});
+
+describe('runSavePage article copy', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    mockFetch.mockResolvedValue({
+      ok: true,
+      status: 200,
+      json: async () => ({}),
+    });
+  });
+
+  it('reports how many words of article text were kept', async () => {
+    const result = await runSavePage({
+      rs: makeRS(),
+      ...basePageParams,
+      readArticle: async () => ({
+        title: 'Article',
+        markdown: 'Text.',
+        words: 512,
+      }),
+    });
+    expect(result).toEqual({ ok: true, articleWords: 512 });
+  });
+
+  it('hands back the bookmark whose page was turned down, for the popup to offer its text', async () => {
+    const result = await runSavePage({
+      rs: makeRS(),
+      ...basePageParams,
+      readArticle: async () => null,
+    });
+    expect(result).toEqual({
+      ok: true,
+      textDeclined: expect.objectContaining({
+        id: 'page-uuid-1',
+        url: basePageParams.pageUrl,
+        articleChecked: '2026-01-01T00:00:00.000Z',
+      }),
+    });
+  });
+
+  it('makes no offer when the page could not be read at all', async () => {
+    const result = await runSavePage({
+      rs: makeRS(),
+      ...basePageParams,
+      readArticle: async () => {
+        throw new Error('Receiving end does not exist');
+      },
+    });
+    expect(result).toEqual({ ok: true });
+  });
+
+  it('never reads the article of a direct image page', async () => {
+    mockSendMessage.mockResolvedValue({ ok: true, mimeType: 'image/png' });
+    const readArticle = vi.fn(async () => null);
+    const result = await runSavePage({
+      rs: makeRS(),
+      ...basePageParams,
+      pageUrl: 'https://example.com/photo.png',
+      isDirectImage: true,
+      readArticle,
+    });
+    expect(result).toEqual({ ok: true });
+    expect(readArticle).not.toHaveBeenCalled();
+  });
+});
+
+describe('runSavePageText', () => {
+  const bookmark = {
+    id: 'page-uuid-1',
+    type: 'bookmark' as const,
+    title: 'A listing',
+    url: 'https://example.com/',
+    createdAt: '2026-01-01T00:00:00.000Z',
+  };
+  const text = { title: 'A listing', markdown: 'Some text.', words: 80 };
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    mockFetch.mockResolvedValue({
+      ok: true,
+      status: 200,
+      json: async () => bookmark,
+    });
+  });
+
+  it('reports how many words were kept', async () => {
+    await expect(
+      runSavePageText({ rs: makeRS(), bookmark, readText: async () => text }),
+    ).resolves.toEqual({ ok: true, words: 80 });
+  });
+
+  it('says so when the page has no text to keep', async () => {
+    await expect(
+      runSavePageText({ rs: makeRS(), bookmark, readText: async () => null }),
+    ).resolves.toEqual({ ok: false, error: 'This page has no text to keep' });
+  });
+
+  it('turns a failure into a result instead of throwing', async () => {
+    mockFetch.mockResolvedValue({ ok: false, status: 507 });
+    await expect(
+      runSavePageText({ rs: makeRS(), bookmark, readText: async () => text }),
+    ).resolves.toEqual({ ok: false, error: 'Get failed: 507' });
+    await expect(
+      runSavePageText({
+        rs: makeRS(),
+        bookmark,
+        readText: async () => {
+          throw new Error('Receiving end does not exist');
+        },
+      }),
+    ).resolves.toEqual({ ok: false, error: 'Receiving end does not exist' });
   });
 });

@@ -19,14 +19,20 @@ const { storeItem, moveItemToCollection, collections } = vi.hoisted(() => {
 });
 vi.mock('./stores', () => ({ storeItem, moveItemToCollection, collections }));
 
-const { enrichBookmark } = vi.hoisted(() => ({
-  enrichBookmark: vi.fn().mockResolvedValue('updated'),
+// The follow-up for a new bookmark (its preview, then its article) lives
+// in article-copy.ts and never rejects; see its own tests.
+const { fillNewBookmark } = vi.hoisted(() => ({
+  fillNewBookmark: vi.fn().mockResolvedValue(undefined),
 }));
-vi.mock('./enrich', () => ({ enrichBookmark }));
+vi.mock('./article-copy', () => ({ fillNewBookmark }));
 
-import { captureDetected, captureFile } from './capture';
+import { captureDetected, captureFile, downloadDirectImage } from './capture';
 
-afterEach(() => vi.clearAllMocks());
+afterEach(async () => {
+  await vi.dynamicImportSettled();
+  vi.clearAllMocks();
+  vi.unstubAllGlobals();
+});
 
 describe('captureDetected', () => {
   it('stores a bookmark for a URL', async () => {
@@ -38,14 +44,138 @@ describe('captureDetected', () => {
     );
   });
 
-  it('kicks off background metadata enrichment for bookmarks', async () => {
-    const res = await captureDetected('https://example.com');
-    expect(enrichBookmark).toHaveBeenCalledOnce();
-    expect(enrichBookmark).toHaveBeenCalledWith(res?.item);
+  it('downloads and stores a direct image URL as an image card', async () => {
+    const imageBytes = new Uint8Array([1, 2, 3]);
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockResolvedValue(
+        new Response(imageBytes, {
+          status: 200,
+          headers: {
+            'content-type': 'IMAGE/JPEG; charset=binary',
+            'content-length': String(imageBytes.byteLength),
+          },
+        }),
+      ),
+    );
+
+    const url = 'https://cdn.example.com/photos/rolling%20stone.jpg?width=1200';
+    const res = await captureDetected(url);
+
+    expect(res?.item).toMatchObject({
+      type: 'image',
+      title: 'rolling stone.jpg',
+      mimeType: 'image/jpeg',
+      sourceUrl: url,
+    });
+    expect(storeItem.mock.calls[0][1]).toBeInstanceOf(ArrayBuffer);
+    expect(fillNewBookmark).not.toHaveBeenCalled();
   });
 
-  it('does not swallow the capture when enrichment fails', async () => {
-    enrichBookmark.mockRejectedValueOnce(new Error('metadata server down'));
+  it('normalizes an uppercase image MIME type', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockResolvedValue(
+        new Response(new Uint8Array([1]), {
+          headers: { 'content-type': 'IMAGE/JPEG' },
+        }),
+      ),
+    );
+
+    const file = await downloadDirectImage('https://example.com/photo.jpg');
+
+    expect(file).toBeInstanceOf(File);
+    expect(file?.type).toBe('image/jpeg');
+  });
+
+  it('can verify an extensionless image by its response type', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockResolvedValue(
+        new Response(new Uint8Array([1]), {
+          headers: { 'content-type': 'image/jpeg' },
+        }),
+      ),
+    );
+
+    const file = await downloadDirectImage(
+      'https://example.com/media/123',
+      false,
+    );
+
+    expect(file).toBeInstanceOf(File);
+    expect(file?.type).toBe('image/jpeg');
+  });
+
+  it('does not request an ordinary page when image-path filtering is enabled', async () => {
+    const fetchMock = vi.fn();
+    vi.stubGlobal('fetch', fetchMock);
+
+    await expect(
+      downloadDirectImage('https://example.org/article'),
+    ).resolves.toBeNull();
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it('cancels an image stream when an unannounced body exceeds 25 MB', async () => {
+    const cancel = vi.fn();
+    const stream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(new Uint8Array(20 * 1024 * 1024));
+        controller.enqueue(new Uint8Array(6 * 1024 * 1024));
+      },
+      cancel,
+    });
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockResolvedValue(
+        new Response(stream, {
+          headers: { 'content-type': 'image/jpeg' },
+        }),
+      ),
+    );
+
+    const file = await downloadDirectImage('https://example.com/large.jpg');
+
+    expect(file).toBeNull();
+    expect(cancel).toHaveBeenCalledOnce();
+  });
+
+  it('keeps an image-looking URL as a remote image when download is blocked', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockResolvedValue(
+        new Response('<html>Cloudflare challenge</html>', {
+          status: 403,
+          headers: { 'content-type': 'text/html' },
+        }),
+      ),
+    );
+
+    const url =
+      'https://www.lookandlearn.com/history-images/preview/YW/YW048/YW048554VEL_A-Basque-woman-with-an-earthenware-jug-on-her-head-posing-in-front-of-a-studio-backdrop-of-the-Atlantic-Ocean.jpg';
+    const res = await captureDetected(url);
+
+    expect(res?.item).toMatchObject({
+      type: 'image',
+      title:
+        'YW048554VEL_A-Basque-woman-with-an-earthenware-jug-on-her-head-posing-in-front-of-a-studio-backdrop-of-the-Atlantic-Ocean.jpg',
+      sourceUrl: url,
+    });
+    expect(res?.item).not.toHaveProperty('filePath');
+    expect(fillNewBookmark).not.toHaveBeenCalled();
+  });
+
+  it('fetches the preview and the article of a new bookmark in the background', async () => {
+    const res = await captureDetected('https://example.com');
+    await vi.waitFor(() => {
+      expect(fillNewBookmark).toHaveBeenCalledOnce();
+    });
+    expect(fillNewBookmark).toHaveBeenCalledWith(res?.item);
+  });
+
+  it('does not wait for that before reporting the capture', async () => {
+    fillNewBookmark.mockReturnValueOnce(new Promise(() => {}));
     const res = await captureDetected('https://example.com');
     expect(res?.item.type).toBe('bookmark');
     expect(storeItem).toHaveBeenCalledOnce();
@@ -53,7 +183,7 @@ describe('captureDetected', () => {
 
   it('does not attempt enrichment for notes', async () => {
     await captureDetected('remember the milk');
-    expect(enrichBookmark).not.toHaveBeenCalled();
+    expect(fillNewBookmark).not.toHaveBeenCalled();
   });
 
   it('stores a note for text, preserving the body', async () => {
@@ -61,6 +191,47 @@ describe('captureDetected', () => {
     expect(res?.item.type).toBe('note');
     expect((res?.item as { body: string }).body).toBe('remember the milk');
     expect(storeItem).toHaveBeenCalledOnce();
+  });
+
+  it('reads the #words of a typed one-line note as its tags', async () => {
+    const res = await captureDetected('buy seeds #garden #Weekend', undefined, {
+      readTags: true,
+    });
+    expect(storeItem.mock.calls[0][0]).toMatchObject({
+      type: 'note',
+      title: 'buy seeds',
+      body: 'buy seeds',
+      tags: ['garden', 'weekend'],
+    });
+    expect(res?.item.tags).toEqual(['garden', 'weekend']);
+  });
+
+  it('stores pasted text unchanged, #words and all', async () => {
+    const text = 'Loving the new #svelte release';
+    await captureDetected(text, undefined, { readTags: false });
+    const stored = storeItem.mock.calls[0][0] as { body: string };
+    expect(stored.body).toBe(text);
+    expect(stored).not.toHaveProperty('tags');
+  });
+
+  it('leaves the #words of several typed lines in the text', async () => {
+    const text = 'Meeting notes\n#1 budget\n#next steps';
+    await captureDetected(text, undefined, { readTags: true });
+    const stored = storeItem.mock.calls[0][0] as { body: string };
+    expect(stored.body).toBe(text);
+    expect(stored).not.toHaveProperty('tags');
+  });
+
+  it('never reads a link for tags, and gives any capture the tags asked for', async () => {
+    const res = await captureDetected('https://example.com/#intro', undefined, {
+      readTags: true,
+      tags: ['Garden'],
+    });
+    expect(res?.item).toMatchObject({
+      type: 'bookmark',
+      url: 'https://example.com/#intro',
+      tags: ['garden'],
+    });
   });
 
   it('is a no-op for empty input', async () => {
@@ -71,6 +242,10 @@ describe('captureDetected', () => {
   it('files the item into a collection when a collectionId is given', async () => {
     const res = await captureDetected('remember the milk', 'col-1');
     expect(storeItem).toHaveBeenCalledOnce();
+    // Stored pre-filed so the item is only written once.
+    expect(
+      (storeItem.mock.calls[0][0] as { collectionId?: string }).collectionId,
+    ).toBe('col-1');
     expect(moveItemToCollection).toHaveBeenCalledWith(res?.item.id, 'col-1');
   });
 

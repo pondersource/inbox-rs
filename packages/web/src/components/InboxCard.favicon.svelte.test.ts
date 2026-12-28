@@ -8,6 +8,7 @@ vi.mock('../lib/stores', async () => {
   const { writable } = await import('svelte/store');
   return {
     connected: writable(false),
+    blobLoadFailures: writable(new Set<string>()),
     blobUrls: writable<Record<string, string>>({}),
     loadFileBlobUrl: vi.fn(),
     draggingItemId: writable<string | null>(null),
@@ -152,5 +153,42 @@ describe('InboxCard bookmark favicon decorator', () => {
     const img = host.querySelector('img.kind-favicon') as HTMLImageElement;
     expect(img).not.toBeNull();
     expect(img?.src).toBe('https://example.com/favicon.ico');
+  });
+
+  it('keeps the pin button absolutely positioned', () => {
+    mountCard(bookmark({ favicon: 'https://example.com/favicon.ico' }));
+    const pin = host.querySelector<HTMLElement>('.pin-button');
+    const kind = host.querySelector('.card-kind');
+    expect(pin).not.toBeNull();
+    expect(kind).not.toBeNull();
+    expect(getComputedStyle(pin!).position).toBe('absolute');
+  });
+
+  it('uses a native selection button without making the card interactive', () => {
+    const onselect = vi.fn();
+    const item = bookmark();
+    component = mount(InboxCard, {
+      target: host,
+      props: { item, onselect },
+    });
+    flushSync();
+
+    const card = host.querySelector('article.card');
+    const select = host.querySelector<HTMLButtonElement>('button.card-select');
+    expect(card?.hasAttribute('role')).toBe(false);
+    expect(card?.hasAttribute('tabindex')).toBe(false);
+    expect(select?.ariaLabel).toBe('Open Example');
+
+    select?.click();
+    expect(onselect).toHaveBeenCalledOnce();
+    expect(onselect).toHaveBeenCalledWith(item);
+  });
+
+  it('leaves preview reporting to the full card view, even for incomplete metadata', () => {
+    mountCard(
+      bookmark({ title: '', description: undefined, ogImage: undefined }),
+    );
+    expect(host.querySelector('.report-preview')).toBeNull();
+    expect(host.textContent).not.toMatch(/report preview issue/i);
   });
 });

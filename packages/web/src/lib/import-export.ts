@@ -2,13 +2,25 @@ import type {
   AppConfig,
   Collection,
   CollectionGroup,
+  ColumnSet,
   InboxItem,
   UserSettings,
 } from '@inbox-rs/rs-module';
+import { withoutArticleCopy } from '@inbox-rs/rs-module';
 import { strFromU8, strToU8, unzipSync, zipSync } from 'fflate';
 import { get } from 'svelte/store';
 import rs from './rs';
-import { appConfig, collections, groups, items, userSettings } from './stores';
+import {
+  adoptStoredUserSettings,
+  appConfig,
+  collections,
+  groups,
+  holdColumnSetMove,
+  items,
+  loadArticleText,
+  runForItem,
+  storedColumnSets,
+} from './stores';
 
 export interface ExportManifest {
   version: 1;
@@ -16,6 +28,8 @@ export interface ExportManifest {
   items: Record<string, InboxItem>;
   collections: Record<string, Collection>;
   groups: Record<string, CollectionGroup>;
+  /** Missing from backups made before boards had their own documents. */
+  boards?: Record<string, ColumnSet>;
   appConfig: AppConfig;
   userSettings: UserSettings;
   files: Record<string, { mimeType: string }>;
@@ -33,6 +47,8 @@ export interface ImportProgress {
   total: number;
 }
 
+const ARTICLE_MIME_TYPE = 'text/markdown';
+
 function getInbox() {
   return rs.inbox;
 }
@@ -45,12 +61,15 @@ export async function exportToZipBytes(
 
   onProgress?.({ phase: 'metadata', current: 0, total: 1 });
 
-  const [allItems, allCollections, allGroups, config, settings] =
+  // The config first: once it says the boards were moved, their copies are
+  // stored, so the boards read after it has them.
+  const config = (await inbox.getConfig()) as AppConfig;
+  const [allItems, allCollections, allGroups, boards, settings] =
     await Promise.all([
       inbox.getAll() as Promise<Record<string, InboxItem>>,
       inbox.getAllCollections() as Promise<Record<string, Collection>>,
       inbox.getAllGroups() as Promise<Record<string, CollectionGroup>>,
-      inbox.getConfig() as Promise<AppConfig>,
+      inbox.getAllColumnSets() as Promise<Record<string, ColumnSet>>,
       inbox.getUserSettings() as Promise<UserSettings>,
     ]);
 
@@ -90,6 +109,19 @@ export async function exportToZipBytes(
     }
   }
 
+  // Saved article copies are text files a bookmark points at by a second
+  // path. They are read as text: `getFile` is for binaries.
+  for (const item of Object.values(allItems)) {
+    if (item.type !== 'bookmark' || !item.articlePath) continue;
+    const text = await loadArticleText(item.articlePath);
+    if (text === null) {
+      failedFiles.push(item.articlePath);
+      continue;
+    }
+    zipData[`files/${item.articlePath}`] = strToU8(text);
+    filesManifest[item.articlePath] = { mimeType: ARTICLE_MIME_TYPE };
+  }
+
   if (failedFiles.length > 0) {
     throw new Error(
       `Export failed: ${failedFiles.length} file(s) could not be retrieved:\n${failedFiles.join('\n')}`,
@@ -108,6 +140,7 @@ export async function exportToZipBytes(
     items: allItems,
     collections: allCollections,
     groups: allGroups,
+    boards,
     appConfig: config,
     userSettings: settings,
     files: filesManifest,
@@ -130,7 +163,15 @@ export async function exportAllData(
   return new Blob([zipped as BlobPart], { type: 'application/zip' });
 }
 
-export async function importFromZipBytes(
+/** Replace everything with a backup. Boards aren't moved while it runs. */
+export function importFromZipBytes(
+  data: Uint8Array,
+  onProgress?: (progress: ImportProgress) => void,
+): Promise<void> {
+  return holdColumnSetMove(() => importBackup(data, onProgress));
+}
+
+async function importBackup(
   data: Uint8Array,
   onProgress?: (progress: ImportProgress) => void,
 ): Promise<void> {
@@ -157,16 +198,22 @@ export async function importFromZipBytes(
   const existingItems = get(items);
   const existingCollections = get(collections);
   const existingGroups = get(groups);
+  const existingBoards = get(storedColumnSets);
   const totalToRemove =
     Object.keys(existingItems).length +
     Object.keys(existingCollections).length +
-    Object.keys(existingGroups).length;
+    Object.keys(existingGroups).length +
+    Object.keys(existingBoards).length;
   let removed = 0;
 
   onProgress?.({ phase: 'clearing', current: 0, total: totalToRemove });
 
   for (const [id, item] of Object.entries(existingItems)) {
-    await inbox.remove(id, item);
+    // Through the per-item queue so a save still landing can't follow the
+    // clear and resurrect the item.
+    // Remove what is stored once our turn comes: a queued save may have
+    // moved the binaries the snapshot names.
+    await runForItem(id, () => inbox.remove(id, get(items)[id] ?? item));
     removed++;
     onProgress?.({ phase: 'clearing', current: removed, total: totalToRemove });
   }
@@ -180,15 +227,41 @@ export async function importFromZipBytes(
     removed++;
     onProgress?.({ phase: 'clearing', current: removed, total: totalToRemove });
   }
+  for (const id of Object.keys(existingBoards)) {
+    await inbox.removeColumnSet(id);
+    removed++;
+    onProgress?.({ phase: 'clearing', current: removed, total: totalToRemove });
+  }
+
+  // Older backups carry their boards in the app config, and one made before
+  // they were moved holds both: the config fills in what the list lacks.
+  const legacy = manifest.appConfig?.columnSetsMoved
+    ? []
+    : (manifest.appConfig?.columnSets ?? []);
+  const boards: ColumnSet[] = Object.values({
+    ...Object.fromEntries(legacy.map((s) => [s.id, s])),
+    ...manifest.boards,
+  });
 
   // Restore data: groups -> collections -> items
   const totalToRestore =
+    boards.length +
     Object.keys(manifest.groups).length +
     Object.keys(manifest.collections).length +
     Object.keys(manifest.items).length;
   let restored = 0;
 
   onProgress?.({ phase: 'restoring', current: 0, total: totalToRestore });
+
+  for (const set of boards) {
+    await inbox.storeColumnSet(set);
+    restored++;
+    onProgress?.({
+      phase: 'restoring',
+      current: restored,
+      total: totalToRestore,
+    });
+  }
 
   for (const group of Object.values(manifest.groups)) {
     await inbox.storeGroup(group);
@@ -222,7 +295,31 @@ export async function importFromZipBytes(
         ) as ArrayBuffer;
       }
     }
-    await inbox.store(item, fileData);
+    const articleBytes =
+      item.type === 'bookmark' && item.articlePath
+        ? unzipped[`files/${item.articlePath}`]
+        : undefined;
+    await runForItem(item.id, async () => {
+      if (item.type !== 'bookmark' || !item.articlePath) {
+        await inbox.store(item, fileData);
+        return;
+      }
+      if (!articleBytes) {
+        // The archive has no such file. A pointer to nothing would offer an
+        // article that cannot open, and fail every later export.
+        await inbox.store(withoutArticleCopy(item), fileData);
+        return;
+      }
+      await inbox.storeFile(
+        item.articlePath,
+        ARTICLE_MIME_TYPE,
+        articleBytes.buffer.slice(
+          articleBytes.byteOffset,
+          articleBytes.byteOffset + articleBytes.byteLength,
+        ) as ArrayBuffer,
+      );
+      await inbox.store(item, fileData);
+    });
     restored++;
     onProgress?.({
       phase: 'restoring',
@@ -231,24 +328,27 @@ export async function importFromZipBytes(
     });
   }
 
-  // Restore config and settings (always write, even if empty, to clear old values)
-  await inbox.setConfig(manifest.appConfig ?? {});
+  // Restore config and settings (always write, even if empty, to clear old
+  // values). Its boards were restored above, so they are not moved again.
+  await inbox.setConfig({ ...manifest.appConfig, columnSetsMoved: true });
   await inbox.setUserSettings(manifest.userSettings ?? {});
 
   // Reload all stores
-  const [allItems, allCollections, allGroups, config, settings] =
+  const [allItems, allCollections, allGroups, allBoards, config, settings] =
     await Promise.all([
       inbox.getAll() as Promise<Record<string, InboxItem>>,
       inbox.getAllCollections() as Promise<Record<string, Collection>>,
       inbox.getAllGroups() as Promise<Record<string, CollectionGroup>>,
+      inbox.getAllColumnSets() as Promise<Record<string, ColumnSet>>,
       inbox.getConfig() as Promise<AppConfig>,
       inbox.getUserSettings() as Promise<UserSettings>,
     ]);
   items.set(allItems);
   collections.set(allCollections);
   groups.set(allGroups);
+  storedColumnSets.set(allBoards);
   appConfig.set(config);
-  userSettings.set(settings);
+  adoptStoredUserSettings(settings);
 }
 
 export async function importAllData(

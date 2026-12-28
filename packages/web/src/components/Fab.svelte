@@ -18,12 +18,14 @@
    *
    * Mobile-only behaviour: the button slides upward as the page footer
    * enters the viewport, so it never sits on top of the footer links
-   * (GitHub, Downloads). The shift is driven by a scroll listener that
+   * (GitHub, Add-ons). The shift is driven by a scroll listener that
    * reads `.app-footer`'s bounding rect — if the footer isn't in view, the
    * offset is zero and the FAB sits at its normal resting position. The
    * listener is only attached when the viewport matches the mobile
    * breakpoint; on desktop there's no floating button to offset.
    */
+  import { untrack } from 'svelte';
+
   let { onclick, label, title = undefined }: {
     onclick: () => void;
     /** Accessible name — announced by screen readers. Also shown as the
@@ -50,21 +52,39 @@
       const footer = document.querySelector('.app-footer');
       if (!footer) return;
 
-      const update = () => {
+      let rafId: number | null = null;
+
+      const syncFooterOffset = () => {
         const rect = footer.getBoundingClientRect();
         const vh = window.innerHeight;
         // `vh - rect.top` is how many pixels of the footer are in the viewport
         // (from its top down to the viewport bottom). Clamped to ≥0 so the FAB
         // never shifts when the footer is below the fold.
-        offsetY = Math.max(0, vh - rect.top);
+        const next = Math.max(0, vh - rect.top);
+        const current = untrack(() => offsetY);
+        if (Math.abs(next - current) >= 0.5) {
+          offsetY = next;
+        }
       };
 
-      update();
-      window.addEventListener('scroll', update, { passive: true });
-      window.addEventListener('resize', update, { passive: true });
+      const scheduleSync = () => {
+        if (rafId !== null) return;
+        rafId = requestAnimationFrame(() => {
+          rafId = null;
+          syncFooterOffset();
+        });
+      };
+
+      syncFooterOffset();
+      window.addEventListener('scroll', scheduleSync, { passive: true });
+      window.addEventListener('resize', scheduleSync, { passive: true });
       cleanup = () => {
-        window.removeEventListener('scroll', update);
-        window.removeEventListener('resize', update);
+        if (rafId !== null) {
+          cancelAnimationFrame(rafId);
+          rafId = null;
+        }
+        window.removeEventListener('scroll', scheduleSync);
+        window.removeEventListener('resize', scheduleSync);
       };
     };
 
@@ -127,7 +147,7 @@
   }
 
   .fab:hover {
-    background: color-mix(in srgb, var(--accent) 88%, white 12%);
+    background: var(--accent-deep);
     box-shadow: 0 2px 6px rgba(0, 0, 0, 0.12);
   }
 
@@ -137,7 +157,7 @@
   }
 
   .fab:focus-visible {
-    outline: 2px solid var(--accent);
+    outline: 2px solid var(--accent-text);
     outline-offset: 3px;
   }
 
@@ -173,7 +193,7 @@
 
     .fab:hover {
       box-shadow: 0 8px 20px rgba(0, 0, 0, 0.35), 0 2px 4px rgba(0, 0, 0, 0.2);
-      background: color-mix(in srgb, var(--accent) 88%, white 12%);
+      background: var(--accent-deep);
       transform: translateY(calc(var(--fab-offset-y, 0px) * -1 - 2px));
     }
 
@@ -205,6 +225,16 @@
     .fab {
       bottom: calc(1rem + env(safe-area-inset-bottom, 0px));
       right: calc(1rem + env(safe-area-inset-right, 0px));
+    }
+  }
+
+  /* Phones: sit above the bottom tab bar (MobileTabBar). */
+  @media (max-width: 600px) {
+    .fab {
+      bottom: calc(5.5rem + env(safe-area-inset-bottom, 0px));
+      right: calc(1rem + env(safe-area-inset-right, 0px));
+      width: 48px;
+      height: 48px;
     }
   }
 </style>

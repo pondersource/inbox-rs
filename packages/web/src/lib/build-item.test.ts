@@ -18,7 +18,10 @@ import {
   buildImageItem,
   buildNoteItem,
   buildTodoItem,
+  noteImageFor,
+  noteToImage,
 } from './build-item';
+import { buildIcs } from './ics';
 
 const FIXED_NOW = '2026-04-30T12:00:00.000Z';
 
@@ -57,6 +60,80 @@ describe('buildBookmarkItem', () => {
     });
   });
 
+  it("keeps a bookmark's saved article copy across an edit", () => {
+    const editItem: BookmarkItem = {
+      id: 'bm-1',
+      type: 'bookmark',
+      title: 'Old title',
+      url: 'https://example.com/a-post',
+      articlePath: 'files/bm-1.article.md',
+      articleWords: 1830,
+      articleSavedAt: '2026-12-01T10:00:00.000Z',
+      createdAt: '2026-12-01T10:00:00.000Z',
+    };
+    const { item } = buildBookmarkItem(
+      { id: editItem.id, createdAt: editItem.createdAt, editItem },
+      { url: editItem.url, title: 'New title', description: '' },
+    );
+    expect(item).toMatchObject({
+      title: 'New title',
+      articlePath: 'files/bm-1.article.md',
+      articleWords: 1830,
+      articleSavedAt: '2026-12-01T10:00:00.000Z',
+    });
+  });
+
+  it('keeps everything said about the article copy, such as where it came from', () => {
+    const editItem: BookmarkItem = {
+      id: 'bm-2',
+      type: 'bookmark',
+      title: 'Old title',
+      url: 'https://example.com/a-post',
+      articlePath: 'files/bm-2.article.md',
+      articleWords: 900,
+      articleSavedAt: '2026-12-01T10:00:00.000Z',
+      articleArchivedAt: '2024-03-01T09:00:00Z',
+      articleArchiveUrl: 'https://web.archive.org/web/2024/x',
+      articlePartial: true,
+      createdAt: '2026-12-01T10:00:00.000Z',
+    };
+    const { item } = buildBookmarkItem(
+      { id: editItem.id, createdAt: editItem.createdAt, editItem },
+      { url: editItem.url, title: 'New title', description: '' },
+    );
+    expect(item).toMatchObject({
+      articleArchivedAt: '2024-03-01T09:00:00Z',
+      articleArchiveUrl: 'https://web.archive.org/web/2024/x',
+      articlePartial: true,
+    });
+  });
+
+  it('remembers that a page had no article only while the address is the same', () => {
+    const editItem: BookmarkItem = {
+      id: 'bm-3',
+      type: 'bookmark',
+      title: 'A listing',
+      url: 'https://example.com/',
+      articleChecked: '2026-12-01T10:00:00.000Z',
+      createdAt: '2026-12-01T10:00:00.000Z',
+    };
+    const ctx3 = { id: editItem.id, createdAt: editItem.createdAt, editItem };
+    expect(
+      buildBookmarkItem(ctx3, {
+        url: editItem.url,
+        title: 'Renamed',
+        description: '',
+      }).item,
+    ).toHaveProperty('articleChecked', '2026-12-01T10:00:00.000Z');
+    expect(
+      buildBookmarkItem(ctx3, {
+        url: 'https://example.com/a-post',
+        title: 'Renamed',
+        description: '',
+      }).item,
+    ).not.toHaveProperty('articleChecked');
+  });
+
   it('uses the provided title when present and trims empty descriptions', () => {
     const result = buildBookmarkItem(ctx(), {
       url: 'https://example.com',
@@ -69,6 +146,39 @@ describe('buildBookmarkItem', () => {
     // documenting current behaviour. If we ever want to trim, do it in the
     // builder so this test guards the change.
     expect((result.item as BookmarkItem).description).toBe('   ');
+  });
+
+  it('stores Markdown notes separately from the fetched page description', () => {
+    const result = buildBookmarkItem(ctx(), {
+      url: 'https://example.com',
+      title: 'Example',
+      description: 'Page summary',
+      body: '## My notes\n\nRemember **this**.',
+    });
+
+    expect(result.item).toMatchObject({
+      description: 'Page summary',
+      body: '## My notes\n\nRemember **this**.',
+    });
+  });
+
+  it('can clear an existing bookmark body', () => {
+    const editItem: BookmarkItem = {
+      id: 'item-1',
+      type: 'bookmark',
+      title: 'Example',
+      url: 'https://example.com',
+      body: 'Old captured content',
+      createdAt: '2026-04-29T08:00:00.000Z',
+    };
+    const result = buildBookmarkItem(ctx({ editItem }), {
+      url: editItem.url,
+      title: editItem.title,
+      description: '',
+      body: '',
+    });
+
+    expect((result.item as BookmarkItem).body).toBeUndefined();
   });
 
   it('preserves extension-fetched metadata across edits', () => {
@@ -145,8 +255,99 @@ describe('buildBookmarkItem', () => {
   });
 });
 
+describe('edit preservation of type-agnostic fields', () => {
+  it('editing keeps the schedule and posted-entry pointer', () => {
+    const editItem: NoteItem = {
+      id: 'item-1',
+      type: 'note',
+      title: 'Old',
+      body: 'old',
+      createdAt: '2026-04-01T00:00:00Z',
+      collectionId: 'col-1',
+      startsAt: '2026-05-01T09:00:00.000Z',
+      endsAt: '2026-05-01T10:00:00.000Z',
+      scheduleKind: 'event',
+      eventUrl: 'https://cal.example.org/nick/personal/item-1%40inbox-rs.ics',
+      eventEtag: '"e1"',
+    };
+    const result = buildNoteItem(ctx({ editItem }), {
+      title: 'New title',
+      body: 'new body',
+      description: '',
+    });
+    expect(result.item).toMatchObject({
+      title: 'New title',
+      collectionId: 'col-1',
+      startsAt: '2026-05-01T09:00:00.000Z',
+      endsAt: '2026-05-01T10:00:00.000Z',
+      scheduleKind: 'event',
+      eventUrl: 'https://cal.example.org/nick/personal/item-1%40inbox-rs.ics',
+      eventEtag: '"e1"',
+    });
+  });
+
+  it('editing keeps a soft plan', () => {
+    const editItem: NoteItem = {
+      id: 'item-1',
+      type: 'note',
+      title: 'Old',
+      body: 'old',
+      createdAt: '2026-04-01T00:00:00Z',
+      isTodo: true,
+      planKind: 'week',
+      planStart: '2026-11-09',
+    };
+    const result = buildNoteItem(ctx({ editItem }), {
+      title: 'New title',
+      body: 'new body',
+      description: '',
+    });
+    expect(result.item).toMatchObject({
+      title: 'New title',
+      planKind: 'week',
+      planStart: '2026-11-09',
+    });
+  });
+
+  it('an edit keeps an imported event cancelled', () => {
+    const editItem: NoteItem = {
+      id: 'item-1',
+      type: 'note',
+      title: 'Standup',
+      body: '',
+      createdAt: '2026-04-01T00:00:00Z',
+      startsAt: '2026-11-09T18:00:00.000Z',
+      scheduleKind: 'event',
+      cancelled: true,
+    };
+    const result = buildNoteItem(ctx({ editItem }), {
+      title: 'Standup (moved)',
+      body: '',
+      description: '',
+    });
+    expect(result.item).toMatchObject({ cancelled: true });
+  });
+
+  it('unscheduled edits stay unscheduled', () => {
+    const editItem: NoteItem = {
+      id: 'item-1',
+      type: 'note',
+      title: 'Old',
+      body: 'old',
+      createdAt: '2026-04-01T00:00:00Z',
+    };
+    const result = buildNoteItem(ctx({ editItem }), {
+      title: 'New',
+      body: 'new',
+      description: '',
+    });
+    expect(result.item.startsAt).toBeUndefined();
+    expect(result.item.eventUrl).toBeUndefined();
+  });
+});
+
 describe('buildNoteItem', () => {
-  it('falls back to first 50 chars of body when title is empty', () => {
+  it('falls back to the first 50 chars of body, marked as cut, when title is empty', () => {
     const longBody = 'a'.repeat(80);
     const result = buildNoteItem(ctx(), {
       title: '',
@@ -154,8 +355,18 @@ describe('buildNoteItem', () => {
       description: '',
     });
 
-    expect(result.item.title).toBe('a'.repeat(50));
+    expect(result.item.title).toBe(`${'a'.repeat(50)}…`);
     expect((result.item as { body: string }).body).toBe(longBody);
+  });
+
+  it('does not include later body lines in the fallback title', () => {
+    const result = buildNoteItem(ctx(), {
+      title: '',
+      body: 'a short title\nand some more text about stuff',
+      description: '',
+    });
+
+    expect(result.item.title).toBe('a short title');
   });
 
   it('keeps body verbatim and converts empty description to undefined', () => {
@@ -194,6 +405,45 @@ describe('buildNoteItem', () => {
     });
 
     expect((result.item as NoteItem).collectionId).toBe('col-42');
+  });
+
+  it('keeps a note in its board column when it is edited', () => {
+    const editItem: NoteItem = {
+      id: 'note-1',
+      type: 'note',
+      title: 'Old title',
+      body: 'Old body',
+      collectionId: 'movies',
+      boardColumns: { watch: 'want' },
+      createdAt: '2026-04-29T08:00:00.000Z',
+    };
+
+    const result = buildNoteItem(ctx({ id: 'note-1', editItem }), {
+      title: 'New title',
+      body: 'New body',
+      description: '',
+    });
+
+    expect(result.item.boardColumns).toEqual({ watch: 'want' });
+  });
+
+  it("keeps a note's tags when it is edited", () => {
+    const editItem: NoteItem = {
+      id: 'note-1',
+      type: 'note',
+      title: 'Old title',
+      body: 'Old body',
+      tags: ['garden', 'weekend'],
+      createdAt: '2026-04-29T08:00:00.000Z',
+    };
+
+    const result = buildNoteItem(ctx({ id: 'note-1', editItem }), {
+      title: 'New title',
+      body: 'New body',
+      description: '',
+    });
+
+    expect(result.item.tags).toEqual(['garden', 'weekend']);
   });
 
   it('leaves collectionId undefined for a brand-new note (stays in Inbox)', () => {
@@ -453,10 +703,9 @@ describe('buildAudioItem', () => {
     });
 
     expect((result?.item as AudioItem).title).toBe('Audio');
-    // Recording exists (even with no transcript text) → mark as having
-    // audio content. The `transcribed` field here indicates presence of
-    // a recording rather than the existence of text.
-    expect((result?.item as AudioItem).transcribed).toBe(true);
+    // No transcript text (failed or skipped offline) → not transcribed, so
+    // the item view still offers the Transcribe button.
+    expect((result?.item as AudioItem).transcribed).toBeUndefined();
   });
 
   it('uses uploaded file extension when no recording is present', async () => {
@@ -546,6 +795,114 @@ describe('buildAudioItem', () => {
 });
 
 describe('buildDocumentItem', () => {
+  it('gives a typeless file an octet-stream mimeType so its bytes upload', async () => {
+    const result = await buildDocumentItem(ctx({ id: 'doc-x' }), {
+      title: '',
+      description: '',
+      file: new File(['bytes'], 'notes.bin', { type: '' }),
+    });
+    expect(result?.item).toMatchObject({
+      type: 'document',
+      mimeType: 'application/octet-stream',
+    });
+  });
+
+  it('turns a calendar file into a scheduled note instead of a document', async () => {
+    const ics =
+      'BEGIN:VCALENDAR\nBEGIN:VEVENT\nSUMMARY:Standup\nDTSTART:20261110T090000Z\nDTEND:20261110T093000Z\nLOCATION:Room 1\nEND:VEVENT\nEND:VCALENDAR';
+    const result = await buildDocumentItem(ctx({ id: 'cal-1' }), {
+      title: '',
+      description: '',
+      file: new File([ics], 'invite.ics', { type: 'text/calendar' }),
+    });
+    expect(result?.fileData).toBeUndefined();
+    expect(result?.item).toMatchObject({
+      id: 'cal-1',
+      type: 'note',
+      title: 'Standup',
+      body: '',
+      location: 'Room 1',
+      scheduleKind: 'event',
+      startsAt: '2026-11-10T09:00:00.000Z',
+      endsAt: '2026-11-10T09:30:00.000Z',
+    });
+  });
+
+  it('keeps the invite description where the card and exports read it', async () => {
+    const ics =
+      'BEGIN:VCALENDAR\nBEGIN:VEVENT\nSUMMARY:Standup\nDTSTART:20261110T090000Z\nDTEND:20261110T090020Z\nDESCRIPTION:Bring notes\nURL:https://x.example/e\nEND:VEVENT\nEND:VCALENDAR';
+    const result = await buildDocumentItem(ctx({ id: 'cal-3' }), {
+      title: '',
+      description: 'From Nick',
+      file: new File([ics], 'invite.ics', { type: 'text/calendar' }),
+    });
+    expect(result?.item).toMatchObject({
+      body: 'https://x.example/e',
+      description: 'From Nick\n\nBring notes',
+      // a 20-second span keeps its exact end
+      endsAt: '2026-11-10T09:00:20.000Z',
+    });
+    expect(buildIcs(result!.item)?.text).toContain(
+      'DESCRIPTION:From Nick\\n\\nBring notes',
+    );
+    expect(buildIcs(result!.item)?.text).toContain('URL:https://x.example/e');
+  });
+
+  it('notes an unrecognised time zone in the description', async () => {
+    const ics =
+      'BEGIN:VCALENDAR\nBEGIN:VEVENT\nSUMMARY:Sync\nDTSTART;TZID=Narnia Standard Time:20261110T090000\nDESCRIPTION:Agenda\nEND:VEVENT\nEND:VCALENDAR';
+    const result = await buildDocumentItem(ctx({ id: 'cal-5' }), {
+      title: '',
+      description: '',
+      file: new File([ics], 'invite.ics', { type: 'text/calendar' }),
+    });
+    expect(result?.item).toMatchObject({
+      startsAt: new Date(2026, 10, 10, 9).toISOString(),
+      description:
+        "Agenda\n\nTime zone 'Narnia Standard Time' not recognised; shown in local time",
+    });
+  });
+
+  it('imports a cancelled event as cancelled, title untouched', async () => {
+    const ics =
+      'BEGIN:VCALENDAR\nBEGIN:VEVENT\nSUMMARY:Standup\nDTSTART:20261110T090000Z\nSTATUS:CANCELLED\nEND:VEVENT\nEND:VCALENDAR';
+    const result = await buildDocumentItem(ctx({ id: 'cal-5' }), {
+      title: '',
+      description: '',
+      file: new File([ics], 'invite.ics', { type: 'text/calendar' }),
+    });
+    expect(result?.item).toMatchObject({ title: 'Standup', cancelled: true });
+  });
+
+  it('imports a completed VTODO as a done task', async () => {
+    const ics =
+      'BEGIN:VCALENDAR\nBEGIN:VTODO\nSUMMARY:Slides\nDUE:20261112T170000Z\nSTATUS:COMPLETED\nCOMPLETED:20261110T080000Z\nEND:VTODO\nEND:VCALENDAR';
+    const result = await buildDocumentItem(ctx({ id: 'cal-4' }), {
+      title: '',
+      description: '',
+      file: new File([ics], 'todo.ics', { type: 'text/calendar' }),
+    });
+    expect(result?.item).toMatchObject({
+      scheduleKind: 'task',
+      completed: true,
+      completedAt: '2026-11-10T08:00:00.000Z',
+    });
+  });
+
+  it('stores an unparseable .ics as a plain document', async () => {
+    const result = await buildDocumentItem(ctx({ id: 'cal-2' }), {
+      title: '',
+      description: '',
+      file: new File(['not a calendar'], 'broken.ics', {
+        type: 'text/calendar',
+      }),
+    });
+    expect(result?.item).toMatchObject({
+      type: 'document',
+      fileName: 'broken.ics',
+    });
+  });
+
   it('returns null without a file or edit target', async () => {
     expect(
       await buildDocumentItem(ctx(), {
@@ -811,5 +1168,110 @@ describe('buildTodoItem', () => {
     });
 
     expect((result.item as TodoItem).collectionId).toBe('col-42');
+  });
+});
+
+describe('noteToImage', () => {
+  it('keeps the note id, title, notes and placement on the new image', async () => {
+    const note: NoteItem = {
+      id: 'note-1',
+      type: 'note',
+      title: 'Bridge sketch',
+      body: '# Notes\n\nA **long** write-up.',
+      description: 'Field trip',
+      collectionId: 'col-1',
+      pinned: true,
+      isTodo: true,
+      startsAt: '2026-11-10T09:00:00.000Z',
+      createdAt: '2026-04-29T08:00:00.000Z',
+    };
+    const file = new File(['png'], 'bridge.png', { type: 'image/png' });
+
+    const result = await noteToImage(note, file);
+
+    expect(result?.fileData?.byteLength).toBe(3);
+    expect(result?.item).toEqual({
+      id: 'note-1',
+      type: 'image',
+      title: 'Bridge sketch',
+      body: '# Notes\n\nA **long** write-up.',
+      description: 'Field trip',
+      filePath: 'files/note-1.png',
+      mimeType: 'image/png',
+      thumbPath: undefined,
+      thumbMimeType: undefined,
+      collectionId: 'col-1',
+      pinned: true,
+      isTodo: true,
+      startsAt: '2026-11-10T09:00:00.000Z',
+      createdAt: '2026-04-29T08:00:00.000Z',
+    });
+  });
+
+  it('falls back to the file name for an untitled note', async () => {
+    const note: NoteItem = {
+      id: 'note-2',
+      type: 'note',
+      title: '',
+      body: 'notes',
+      createdAt: '2026-04-29T08:00:00.000Z',
+    };
+    const file = new File(['x'], 'photo.jpg', { type: 'image/jpeg' });
+
+    const result = await noteToImage(note, file);
+
+    expect(result?.item.title).toBe('photo.jpg');
+  });
+});
+
+describe('noteImageFor', () => {
+  it('keeps the picture and takes everything else from the newer note', async () => {
+    const note: NoteItem = {
+      id: 'note-3',
+      type: 'note',
+      title: 'Bridge sketch',
+      body: 'first draft',
+      createdAt: '2026-04-29T08:00:00.000Z',
+    };
+    const file = new File(['png'], 'bridge.png', { type: 'image/png' });
+    const built = await noteToImage(note, file);
+
+    // Tagged, pinned and retitled while the picture was being read.
+    const newer: NoteItem = {
+      ...note,
+      title: 'Bridge sketch, final',
+      tags: ['garden'],
+      pinned: true,
+      collectionId: 'col-1',
+    };
+
+    expect(noteImageFor(newer, built?.item as ImageItem)).toEqual({
+      id: 'note-3',
+      type: 'image',
+      title: 'Bridge sketch, final',
+      body: 'first draft',
+      description: undefined,
+      filePath: 'files/note-3.png',
+      mimeType: 'image/png',
+      thumbPath: undefined,
+      thumbMimeType: undefined,
+      collectionId: 'col-1',
+      tags: ['garden'],
+      pinned: true,
+      createdAt: '2026-04-29T08:00:00.000Z',
+    });
+  });
+});
+
+describe('buildImageItem notes', () => {
+  it('stores markdown notes with a new image', async () => {
+    const file = new File(['x'], 'p.png', { type: 'image/png' });
+    const result = await buildImageItem(ctx({ id: 'img-9' }), {
+      title: '',
+      description: '',
+      file,
+      body: '- one\n- two',
+    });
+    expect((result?.item as ImageItem).body).toBe('- one\n- two');
   });
 });

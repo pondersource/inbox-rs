@@ -25,8 +25,18 @@ import type {
   NoteItem,
   TodoItem,
 } from '@inbox-rs/rs-module';
+import {
+  applySchedule,
+  articleCopyOf,
+  noteTitleFromBody,
+} from '@inbox-rs/rs-module';
 import { type BuildItemResult, getFileExtension } from './add-entry-modal';
 import { generateThumbnail, THUMB_MIME_TYPE } from './thumbnail';
+
+/** Lightweight check kept inline so `./ics` (and its timezone tables) stays lazy. */
+function isCalendarFile(file: File): boolean {
+  return file.type === 'text/calendar' || /\.ics$/i.test(file.name);
+}
 
 export interface BuildContext {
   id: string;
@@ -35,11 +45,12 @@ export interface BuildContext {
 }
 
 /**
- * Carry the edit target's collection membership onto a freshly-rebuilt item.
- * `collectionId` is a type-agnostic placement field the per-type forms never
- * surface, so without this every edit would drop it and silently move the
- * item back to the Inbox. Applied unconditionally on edit (including across
- * type conversions) so an item filed in a collection stays there.
+ * Carry the edit target's type-agnostic fields onto a freshly-rebuilt item.
+ * Collection membership, scheduling, soft plans and board columns are placement/metadata the per-type
+ * forms never surface, so without this every edit would silently move the
+ * item back to the Inbox and strip its calendar schedule (losing the
+ * eventUrl/eventEtag pointer to an already-posted entry). Applied
+ * unconditionally on edit (including across type conversions).
  */
 function preserveCollection<T extends InboxItem>(
   ctx: BuildContext,
@@ -48,6 +59,34 @@ function preserveCollection<T extends InboxItem>(
   if (ctx.editItem?.collectionId) {
     item.collectionId = ctx.editItem.collectionId;
   }
+  if (ctx.editItem) {
+    const schedule: Partial<InboxItem> = {};
+    for (const key of [
+      'startsAt',
+      'endsAt',
+      'allDay',
+      'scheduleKind',
+      'cancelled',
+      'location',
+      'eventUrl',
+      'eventEtag',
+      'archived',
+      'archivedAt',
+      'archiveReason',
+      // Soft plan ("next week") — a content edit must not unplan the todo.
+      'planKind',
+      'planStart',
+      // Board placement — an edit must not send the card back to Unsorted.
+      'boardColumns',
+      // Tags — an edit must not strip them.
+      'tags',
+    ] as const) {
+      if (ctx.editItem[key] !== undefined) {
+        (schedule as Record<string, unknown>)[key] = ctx.editItem[key];
+      }
+    }
+    Object.assign(item, schedule);
+  }
   return item;
 }
 
@@ -55,6 +94,7 @@ export interface BookmarkFormData {
   url: string;
   title: string;
   description: string;
+  body?: string;
 }
 
 export function buildBookmarkItem(
@@ -67,19 +107,32 @@ export function buildBookmarkItem(
     title: data.title || data.url,
     url: data.url,
     description: data.description || undefined,
+    body: data.body || undefined,
     createdAt: ctx.createdAt,
   };
   // Preserve enrichment metadata fetched by the extension (favicon,
-  // ogImage, siteName, embedded body, downloaded image) — the web form
-  // doesn't surface these fields, so we'd lose them if we didn't copy
-  // them through on edit.
+  // ogImage, siteName, downloaded image). Older callers do not pass body,
+  // so preserve extension-captured content for those callers; the bookmark
+  // form passes body explicitly and can therefore edit or clear it.
   if (ctx.editItem && ctx.editItem.type === 'bookmark') {
     if (ctx.editItem.favicon) bookmark.favicon = ctx.editItem.favicon;
     if (ctx.editItem.ogImage) bookmark.ogImage = ctx.editItem.ogImage;
     if (ctx.editItem.siteName) bookmark.siteName = ctx.editItem.siteName;
-    if (ctx.editItem.body) bookmark.body = ctx.editItem.body;
+    if (data.body === undefined && ctx.editItem.body) {
+      bookmark.body = ctx.editItem.body;
+    }
     if (ctx.editItem.filePath) bookmark.filePath = ctx.editItem.filePath;
     if (ctx.editItem.mimeType) bookmark.mimeType = ctx.editItem.mimeType;
+    // The saved article copy is a file the bookmark points at: an edit that
+    // dropped the pointer would orphan the file and lose the article.
+    if (ctx.editItem.articlePath) {
+      Object.assign(bookmark, articleCopyOf(ctx.editItem));
+    }
+    // "Looked, and kept nothing" is about one page: a new address is a
+    // page nobody has looked at.
+    if (ctx.editItem.articleChecked && ctx.editItem.url === bookmark.url) {
+      bookmark.articleChecked = ctx.editItem.articleChecked;
+    }
   }
   return { item: preserveCollection(ctx, bookmark) };
 }
@@ -97,7 +150,7 @@ export function buildNoteItem(
   const item: NoteItem = {
     id: ctx.id,
     type: 'note',
-    title: data.title || data.body.slice(0, 50),
+    title: data.title || noteTitleFromBody(data.body),
     body: data.body,
     description: data.description || undefined,
     createdAt: ctx.createdAt,
@@ -109,6 +162,8 @@ export interface ImageFormData {
   title: string;
   description: string;
   file: File | null;
+  /** Markdown notes kept with the image. Omitted leaves an edit's notes as-is. */
+  body?: string;
 }
 
 export async function buildImageItem(
@@ -152,6 +207,10 @@ export async function buildImageItem(
       description: data.description || undefined,
       createdAt: ctx.createdAt,
     };
+    const body =
+      data.body ??
+      (ctx.editItem?.type === 'image' ? ctx.editItem.body : undefined);
+    if (body) item.body = body;
     return {
       item: preserveCollection(ctx, item),
       fileData,
@@ -165,9 +224,65 @@ export async function buildImageItem(
       title: data.title || ctx.editItem.title,
       description: data.description || undefined,
     };
+    if (data.body !== undefined) item.body = data.body || undefined;
     return { item };
   }
   return null;
+}
+
+/**
+ * Turn a note into an image item that keeps the note's id, title, notes and
+ * placement, so dropping a picture onto a note joins the two in one card.
+ */
+export async function noteToImage(
+  note: NoteItem,
+  file: File,
+): Promise<BuildItemResult | null> {
+  const built = await buildImageItem(
+    { id: note.id, createdAt: note.createdAt, editItem: note },
+    {
+      title: note.title,
+      description: note.description ?? '',
+      body: note.body,
+      file,
+    },
+  );
+  if (!built) return null;
+  return { ...built, item: noteImageFor(note, built.item as ImageItem) };
+}
+
+/**
+ * The image card `noteToImage` made, for a newer copy of the same note: the
+ * picture stays, everything the note carries (text, placement, schedule,
+ * tags, pin, todo state) is taken from `note`. Reading the picture takes a
+ * while, and the note can change meanwhile; the caller applies this to the
+ * stored note at the moment it writes.
+ */
+export function noteImageFor(note: NoteItem, image: ImageItem): ImageItem {
+  const item: ImageItem = {
+    id: note.id,
+    type: 'image',
+    // An untitled note took the file's name.
+    title: note.title || image.title,
+    filePath: image.filePath,
+    mimeType: image.mimeType,
+    thumbPath: image.thumbPath,
+    thumbMimeType: image.thumbMimeType,
+    description: note.description || undefined,
+    createdAt: note.createdAt,
+  };
+  if (note.body) item.body = note.body;
+  preserveCollection(
+    { id: note.id, createdAt: note.createdAt, editItem: note },
+    item,
+  );
+  if (note.pinned) item.pinned = true;
+  if (note.isTodo) {
+    item.isTodo = true;
+    if (note.completed) item.completed = true;
+    if (note.completedAt) item.completedAt = note.completedAt;
+  }
+  return item;
 }
 
 export interface AudioFormData {
@@ -211,8 +326,9 @@ export async function buildAudioItem(
     }
     const memoBody = data.body || data.transcript || undefined;
     const autoTitle = data.title || data.transcript || 'Audio';
-    const transcribed =
-      !!(data.recordedBlob || data.transcript || data.body) || undefined;
+    // Only text counts. A recording whose transcription failed or was
+    // skipped (offline) must keep offering Transcribe in the item view.
+    const transcribed = !!(data.transcript || data.body) || undefined;
     const item: AudioItem = {
       id: ctx.id,
       type: 'audio',
@@ -249,6 +365,53 @@ export async function buildDocumentItem(
   ctx: BuildContext,
   data: DocumentFormData,
 ): Promise<BuildItemResult | null> {
+  // A calendar file (mail invite, event-site export) is worth more as a
+  // scheduled note than as an opaque file: title, time and details land on
+  // the card and it can go straight to a calendar. Unparseable files still
+  // store as documents.
+  if (data.file && !ctx.editItem && isCalendarFile(data.file)) {
+    const [{ parseIcs }, text] = await Promise.all([
+      import('./ics'),
+      data.file.text(),
+    ]);
+    const parsed = parseIcs(text);
+    if (parsed) {
+      const note = buildNoteItem(ctx, {
+        title: data.title || parsed.title,
+        body: parsed.body,
+        description: [
+          data.description,
+          parsed.description,
+          parsed.unresolvedZone &&
+            `Time zone '${parsed.unresolvedZone}' not recognised; shown in local time`,
+        ]
+          .filter(Boolean)
+          .join('\n\n'),
+      });
+      // Exact, not rounded: the end instant round-trips to exports as is.
+      const durationMin = parsed.end
+        ? (parsed.end.getTime() - parsed.start.getTime()) / 60_000
+        : undefined;
+      const scheduled = applySchedule(note.item, {
+        kind: parsed.kind,
+        start: parsed.start,
+        end: parsed.end,
+        durationMin,
+        allDay: parsed.allDay,
+        location: parsed.location,
+      });
+      if (parsed.cancelled) scheduled.cancelled = true;
+      return {
+        item: parsed.completed
+          ? {
+              ...scheduled,
+              completed: true,
+              completedAt: parsed.completedAt?.toISOString() ?? ctx.createdAt,
+            }
+          : scheduled,
+      };
+    }
+  }
   if (data.file) {
     const existingPath =
       ctx.editItem?.type === 'document' ? ctx.editItem.filePath : undefined;
@@ -260,7 +423,9 @@ export async function buildDocumentItem(
       type: 'document',
       title: data.title || data.file.name,
       filePath,
-      mimeType: data.file.type,
+      // An 'Open with' file can carry no type; storage skips the upload
+      // when mimeType is empty.
+      mimeType: data.file.type || 'application/octet-stream',
       fileSize: data.file.size,
       fileName: data.file.name,
       description: data.description || undefined,

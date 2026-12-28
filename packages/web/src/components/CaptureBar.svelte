@@ -1,8 +1,17 @@
 <!-- packages/web/src/components/CaptureBar.svelte -->
 <script lang="ts">
   import { autofocusIf } from '../lib/actions';
-  import { detectCaptureKind } from '../lib/capture-detect';
+  import type { CaptureOptions } from '../lib/capture';
+  import {
+    detectCaptureKind,
+    splitCaptionTags,
+    splitNoteTags,
+  } from '../lib/capture-detect';
   import { modLabel } from '../lib/platform';
+  import { allTags } from '../lib/tag-actions';
+  import { splitTitleTags } from '../lib/tags';
+  import TagChips from './tags/TagChips.svelte';
+  import TagSuggest from './tags/TagSuggest.svelte';
 
   let {
     oncapture,
@@ -11,31 +20,54 @@
     onfilecapture,
     onextrafiles,
     onrecord,
+    onopentodo,
     focusOnMount = false,
+    value = $bindable(''),
+    pasted = $bindable(false),
+    tags = [],
   }: {
-    oncapture: (raw: string) => void;
-    onopeneditor: (text: string) => void;
+    /** Tags every capture made here gets: the ones the list below is
+        filtered by, so a new item doesn't vanish the moment it is made.
+        The bar says so. */
+    tags?: readonly string[];
+    /** `options.readTags` is set when the text was typed, not pasted: only
+        then are its `#words` tags. */
+    oncapture: (raw: string, options?: CaptureOptions) => void;
+    /** ⌘/Ctrl-Enter: open the editor with the text. `#words` typed in a
+        one-line note arrive as `tags`, already taken out of the text. */
+    onopeneditor: (text: string, tags: string[]) => void;
     /** The ⊕ picker: opens the full add-entry form with the file pre-attached. */
     onfile: (file: File) => void;
     /** Drop/paste: store the staged file directly (chrome-less), with the
-        typed text as its caption. Enter confirms; the parent offers Undo. */
-    onfilecapture: (file: File, caption: string) => void;
+        typed text as its caption. Enter confirms; the parent offers Undo.
+        `#words` typed in the caption arrive as `tags`, taken out of it. */
+    onfilecapture: (file: File, caption: string, tags: string[]) => void;
     /** Fired when a drop carried more than one file — only the first is
         captured; the parent surfaces "ignored the rest". */
     onextrafiles?: (ignored: number) => void;
     onrecord: () => void;
+    /** ⌘/Ctrl-Shift-Enter on typed text: open the todo editor with it, as
+        ⌘↵ does for the card editor. Without it (or on an empty bar) the key
+        bubbles to the global Add-todo shortcut, which opens an empty one.
+        `#words` typed in the title arrive as `tags`, taken out of it. */
+    onopentodo?: (title: string, tags: string[]) => Promise<boolean>;
     /** Focus the input on mount (the inbox does; the collection view doesn't,
         to avoid stealing focus when a collection is expanded). */
     focusOnMount?: boolean;
+    /** Hoisted on the Inbox page so navigation does not discard a draft. */
+    value?: string;
+    /** Whether any of the draft was pasted or dropped in. Hoisted with the
+        draft: text that was pasted is still pasted after a page change. */
+    pasted?: boolean;
   } = $props();
 
-  let value = $state('');
   let focused = $state(false);
   let fileInputEl = $state<HTMLInputElement | null>(null);
   let textInputEl = $state<HTMLInputElement | null>(null);
   // A file dropped or pasted onto the bar, staged as a chip until Enter
   // confirms it (Escape or the chip's ✕ discards).
   let pendingFile = $state<File | null>(null);
+  let openingTodo = false;
   let dragOver = $state(false);
   const mod = modLabel();
 
@@ -45,9 +77,27 @@
   );
   const pendingIsImage = $derived(!!pendingFile?.type.startsWith('image/'));
 
+  // `#words` typed in a one-line note become its tags. Text that was pasted
+  // or dropped in is content: a sentence or a tweet has hashtags of its own,
+  // so once any arrives the capture is stored exactly as it reads. Emptying
+  // the bar starts over.
+  $effect(() => {
+    if (!value) pasted = false;
+  });
+  const readTags = $derived(!pasted);
+  // A staged file's caption is read the same way as a note.
+  const caption = $derived(
+    readTags ? splitCaptionTags(value) : { title: value.trim(), tags: [] },
+  );
+  const typedTags = $derived.by(() => {
+    if (!readTags) return [];
+    if (pendingFile) return caption.tags;
+    return detected.kind === 'note' ? splitNoteTags(detected.body).tags : [];
+  });
+
   function confirmPending() {
     if (!pendingFile) return;
-    onfilecapture(pendingFile, value.trim());
+    onfilecapture(pendingFile, caption.title, caption.tags);
     pendingFile = null;
     value = '';
   }
@@ -59,6 +109,10 @@
       return;
     }
     if (e.key !== 'Enter') return;
+    if (openingTodo) {
+      e.preventDefault();
+      return;
+    }
     // A staged file takes precedence over text detection: Enter stores it,
     // using whatever's typed as the caption.
     if (pendingFile) {
@@ -67,14 +121,35 @@
       return;
     }
     if (e.metaKey || e.ctrlKey) {
+      if (e.shiftKey && !e.altKey) {
+        // Typed text goes into the todo editor; otherwise leave the event
+        // untouched so it bubbles to the global Add-todo shortcut.
+        if (!onopentodo || !value.trim()) return;
+        e.preventDefault();
+        const draft = value;
+        const typed = readTags
+          ? splitTitleTags(draft)
+          : { title: draft.trim(), tags: [] };
+        openingTodo = true;
+        void onopentodo(typed.title, typed.tags)
+          .then((opened) => {
+            if (opened && value === draft) value = '';
+          })
+          .finally(() => (openingTodo = false));
+        return;
+      }
       e.preventDefault();
-      onopeneditor(value);
+      const typed =
+        readTags && detected.kind === 'note'
+          ? splitNoteTags(value)
+          : { body: value, tags: [] };
+      onopeneditor(typed.body, typed.tags);
       value = '';
       return;
     }
     if (detectCaptureKind(value).kind === 'empty') return;
     e.preventDefault();
-    oncapture(value);
+    oncapture(value, { readTags });
     value = '';
   }
 
@@ -93,7 +168,11 @@
     const imageFiles = Array.from(e.clipboardData?.files ?? []).filter((f) =>
       f.type.startsWith('image/'),
     );
-    if (imageFiles.length === 0) return;
+    if (imageFiles.length === 0) {
+      // Text: the browser inserts it; note that it wasn't typed.
+      pasted = true;
+      return;
+    }
     e.preventDefault();
     stageFiles(imageFiles);
   }
@@ -176,9 +255,17 @@
       bind:value
       onkeydown={onKeydown}
       onpaste={onPaste}
+      oninput={(e) => {
+        // Text dragged into the field counts as pasted too.
+        if (e instanceof InputEvent && e.inputType === 'insertFromDrop') pasted = true;
+      }}
       onfocus={() => (focused = true)}
       onblur={() => (focused = false)}
     />
+    {#if readTags}
+      <!-- Suggests the tags already in use while a #word is typed. -->
+      <TagSuggest input={textInputEl ?? undefined} bind:value known={$allTags} />
+    {/if}
     <button
       class="icon mic"
       type="button"
@@ -201,14 +288,22 @@
   <!-- Always rendered with a fixed height so the hint appearing on focus
        never shifts the content below it. -->
   <div class="hint">
+    {#if tags.length}
+      <span class="hint-tags">Tagged <TagChips {tags} active={tags} /></span>
+      {#if pendingFile || (focused && value.trim())}<span class="sep">·</span>{/if}
+    {/if}
     {#if pendingFile}
-      <span>↵ Save {pendingIsImage ? 'image' : 'file'}</span>
+      <span>↵ Save {pendingIsImage ? 'image' : 'file'}{#if typedTags.length}, tagged {typedTags.map((t) => `#${t}`).join(' ')}{/if}</span>
       <span class="sep">·</span>
       <span>⎋ Discard</span>
     {:else if focused && value.trim()}
-      <span>↵ {enterHint}</span>
+      <span>↵ {enterHint}{#if typedTags.length}, tagged {typedTags.map((t) => `#${t}`).join(' ')}{/if}</span>
       <span class="sep">·</span>
       <span>{mod}↵ Open editor</span>
+      {#if onopentodo}
+        <span class="sep">·</span>
+        <span>{mod}⇧↵ Add as todo</span>
+      {/if}
     {/if}
   </div>
 </div>
@@ -220,9 +315,10 @@
     align-items: center;
     gap: 0.6rem;
     background: var(--surface);
-    border: 1px solid var(--border);
+    border: 1px solid color-mix(in srgb, var(--text-muted) 65%, var(--border));
     border-radius: 0.85rem;
-    padding: 0.5rem 0.75rem;
+    padding: 0.8rem 0.9rem;
+    box-shadow: 0 3px 12px color-mix(in srgb, var(--shadow) 35%, transparent);
   }
   .bar:focus-within { border-color: var(--accent); }
   /* Drop target: a dashed accent outline that reads as "release here" without
@@ -236,7 +332,7 @@
     display: inline-flex; align-items: center; gap: 0.35rem;
     flex-shrink: 0; max-width: 45%;
     padding: 0.2rem 0.35rem 0.2rem 0.5rem;
-    background: var(--accent-subtle); color: var(--accent);
+    background: var(--accent-subtle); color: var(--accent-text);
     border-radius: 8px;
     font-size: 0.8rem;
   }
@@ -259,7 +355,7 @@
     cursor: pointer;
   }
   .icon svg { width: 16px; height: 16px; }
-  .plus { background: var(--accent-subtle); color: var(--accent); }
+  .plus { background: var(--accent-subtle); color: var(--accent-text); }
   .plus:hover { background: var(--accent-subtle-strong); }
   .mic { background: none; color: var(--text-muted); }
   .mic:hover { background: var(--surface-hover); color: var(--text); }
@@ -292,4 +388,5 @@
     font-size: 0.78rem; color: var(--text-muted);
   }
   .hint .sep { opacity: 0.4; }
+  .hint-tags { display: inline-flex; align-items: center; gap: 0.35rem; }
 </style>

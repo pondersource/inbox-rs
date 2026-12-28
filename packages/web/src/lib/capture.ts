@@ -1,4 +1,5 @@
 import type { InboxItem } from '@inbox-rs/rs-module';
+import { cleanTags } from '@inbox-rs/rs-module';
 import { get } from 'svelte/store';
 import {
   buildBookmarkItem,
@@ -6,9 +7,25 @@ import {
   buildImageItem,
   buildNoteItem,
 } from './build-item';
-import { detectCaptureKind } from './capture-detect';
-import { enrichBookmark } from './enrich';
+import { detectCaptureKind, splitNoteTags } from './capture-detect';
+import {
+  downloadDirectImage,
+  imageNameFromUrl,
+  isDirectImageUrl,
+} from './direct-image';
 import { collections, moveItemToCollection, storeItem } from './stores';
+
+export { downloadDirectImage } from './direct-image';
+
+export interface CaptureOptions {
+  /**
+   * Read `#words` as tags. For text the user typed only: a pasted sentence
+   * or tweet has hashtags of its own, and those are content, not filing.
+   */
+  readTags?: boolean;
+  /** Tags the capture gets whatever it is: the ones its list is filtered by. */
+  tags?: readonly string[];
+}
 
 /** Detect, build and store a quick capture. Returns the created item so the
  *  caller can offer Undo; null when there's nothing to capture. When a
@@ -17,8 +34,19 @@ import { collections, moveItemToCollection, storeItem } from './stores';
 export async function captureDetected(
   raw: string,
   collectionId?: string,
+  options: CaptureOptions = {},
 ): Promise<{ item: InboxItem } | null> {
-  const detected = detectCaptureKind(raw);
+  const found = detectCaptureKind(raw);
+  // `#words` typed in a one-line note are its tags. A link is never read
+  // for them (its `#` is a fragment), nor is pasted text.
+  const typed =
+    options.readTags && found.kind === 'note'
+      ? splitNoteTags(found.body)
+      : null;
+  const detected: typeof found = typed
+    ? { kind: 'note', body: typed.body }
+    : found;
+  const tags = cleanTags([...(options.tags ?? []), ...(typed?.tags ?? [])]);
   const ctx = { id: crypto.randomUUID(), createdAt: new Date().toISOString() };
 
   if (detected.kind === 'empty') return null;
@@ -31,24 +59,72 @@ export async function captureDetected(
     throw new Error('Target collection no longer exists');
   }
 
-  const built =
+  const directImage =
     detected.kind === 'bookmark'
-      ? buildBookmarkItem(ctx, {
-          url: detected.url,
-          title: '',
-          description: '',
-        })
-      : buildNoteItem(ctx, { title: '', body: detected.body, description: '' });
+      ? await downloadDirectImage(detected.url)
+      : null;
+  const remoteImageUrl =
+    detected.kind === 'bookmark' &&
+    !directImage &&
+    isDirectImageUrl(detected.url)
+      ? detected.url
+      : null;
+  const built = directImage
+    ? await buildImageItem(ctx, {
+        title: directImage.name,
+        description: '',
+        file: directImage,
+      })
+    : remoteImageUrl
+      ? {
+          item: {
+            id: ctx.id,
+            type: 'image' as const,
+            title: imageNameFromUrl(remoteImageUrl),
+            sourceUrl: remoteImageUrl,
+            createdAt: ctx.createdAt,
+          },
+        }
+      : detected.kind === 'bookmark'
+        ? buildBookmarkItem(ctx, {
+            url: detected.url,
+            title: '',
+            description: '',
+          })
+        : buildNoteItem(ctx, {
+            title: '',
+            body: detected.body,
+            description: '',
+          });
 
-  await storeItem(built.item);
+  if (!built) return null;
+  if (directImage && built.item.type === 'image') {
+    built.item.sourceUrl =
+      detected.kind === 'bookmark' ? detected.url : undefined;
+  }
+  if (tags.length) built.item.tags = tags;
+
+  // Stored pre-filed so the item is written once; the move only registers
+  // it in the collection's itemIds (see moveItemToCollection). The returned
+  // draft stays as built, like before.
+  await storeItem(
+    collectionId ? { ...built.item, collectionId } : built.item,
+    built.fileData,
+    built.thumbData,
+  );
   if (collectionId) {
     await moveItemToCollection(built.item.id, collectionId);
   }
   // Fill the bookmark's title/description/preview image from the page's
-  // metadata in the background — the capture itself must never wait on
-  // (or fail because of) the metadata server.
+  // metadata, then keep its article, in the background — the capture itself
+  // must never wait on (or fail because of) the link preview service.
   if (built.item.type === 'bookmark') {
-    void enrichBookmark(built.item).catch(() => {});
+    const bookmark = built.item;
+    void import('./article-copy')
+      .then((m) => m.fillNewBookmark(bookmark))
+      .catch(() => {
+        // Background enrichment must never fail a capture.
+      });
   }
   return { item: built.item };
 }
@@ -62,6 +138,7 @@ export async function captureFile(
   file: File,
   caption = '',
   collectionId?: string,
+  tags: readonly string[] = [],
 ): Promise<{ item: InboxItem } | null> {
   const ctx = { id: crypto.randomUUID(), createdAt: new Date().toISOString() };
   const title = caption.trim();
@@ -78,8 +155,17 @@ export async function captureFile(
     : await buildDocumentItem(ctx, { title, description: '', file });
   // The builders only return null without a file; we always pass one.
   if (!built) return null;
+  const clean = cleanTags(tags);
+  if (clean.length) built.item.tags = clean;
 
-  await storeItem(built.item, built.fileData, built.thumbData);
+  // Stored pre-filed so the item is written once; the move only registers
+  // it in the collection's itemIds (see moveItemToCollection). The returned
+  // draft stays as built, like before.
+  await storeItem(
+    collectionId ? { ...built.item, collectionId } : built.item,
+    built.fileData,
+    built.thumbData,
+  );
   if (collectionId) {
     await moveItemToCollection(built.item.id, collectionId);
   }

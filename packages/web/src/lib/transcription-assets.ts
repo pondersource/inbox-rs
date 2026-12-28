@@ -7,6 +7,21 @@ import {
   TRANSCRIPTION_WASM_FILES,
 } from './transcription-manifest';
 
+/**
+ * Browser-local preference: keep the model cached for offline use. Read here
+ * (not in transcription-store) so the on-demand asset cache can honour it
+ * without a dependency cycle. 'false' is the only value that turns it off.
+ */
+export const OFFLINE_TRANSCRIPTION_KEY = 'inbox-rs:offline-transcription';
+
+export function offlineTranscriptionRetentionEnabled(): boolean {
+  try {
+    return localStorage.getItem(OFFLINE_TRANSCRIPTION_KEY) !== 'false';
+  } catch {
+    return true;
+  }
+}
+
 const DB_NAME = 'inbox-rs-transcription-assets';
 const DB_VERSION = 1;
 const STORE_NAME = 'assets';
@@ -88,24 +103,76 @@ function normalizeUrl(input: RequestInfo | URL): string | null {
   return `${url.pathname}${url.search}`;
 }
 
+const CLEANUP_THROTTLE_MS = 60_000;
+let lastCleanupAt = 0;
+
+let dbPromise: Promise<IDBDatabase> | null = null;
+let dbFactory: IDBFactory | undefined;
+
+function resetDb(db?: IDBDatabase) {
+  dbPromise = null;
+  dbFactory = undefined;
+  if (db) {
+    try {
+      db.close();
+    } catch {
+      // ignore close errors during teardown
+    }
+  }
+}
+
 function openDb(): Promise<IDBDatabase> {
-  return new Promise((resolve, reject) => {
+  if (dbPromise && dbFactory === indexedDB) return dbPromise;
+  dbFactory = indexedDB;
+  const opening = new Promise<IDBDatabase>((resolve, reject) => {
     const request = indexedDB.open(DB_NAME, DB_VERSION);
     request.onupgradeneeded = () => {
-      request.result.createObjectStore(STORE_NAME, { keyPath: 'url' });
+      if (!request.result.objectStoreNames.contains(STORE_NAME)) {
+        request.result.createObjectStore(STORE_NAME, { keyPath: 'url' });
+      }
     };
-    request.onsuccess = () => resolve(request.result);
-    request.onerror = () => reject(request.error);
+    request.onsuccess = () => {
+      const db = request.result;
+      db.onversionchange = () => {
+        if (dbPromise === opening) resetDb(db);
+        else db.close();
+      };
+      db.onclose = () => {
+        if (dbPromise === opening) resetDb();
+      };
+      db.onerror = () => {
+        if (dbPromise === opening) resetDb();
+      };
+      resolve(db);
+    };
+    request.onerror = () => {
+      if (dbPromise === opening) resetDb();
+      reject(request.error);
+    };
+    request.onblocked = () => {
+      if (dbPromise === opening) resetDb();
+      reject(new Error('IndexedDB open blocked'));
+    };
   });
+  dbPromise = opening;
+  return opening;
 }
 
 async function withStore<T>(
   mode: IDBTransactionMode,
   fn: (store: IDBObjectStore) => IDBRequest<T> | undefined,
 ): Promise<T | undefined> {
-  const db = await openDb();
+  let db = await openDb();
+  let tx: IDBTransaction;
+  try {
+    tx = db.transaction(STORE_NAME, mode);
+  } catch {
+    // Handle a connection the browser closed silently without firing onclose.
+    resetDb(db);
+    db = await openDb();
+    tx = db.transaction(STORE_NAME, mode);
+  }
   return new Promise((resolve, reject) => {
-    const tx = db.transaction(STORE_NAME, mode);
     const store = tx.objectStore(STORE_NAME);
     const request = fn(store);
     let result: T | undefined;
@@ -115,14 +182,10 @@ async function withStore<T>(
       };
       request.onerror = () => reject(request.error);
     }
-    tx.oncomplete = () => {
-      db.close();
-      resolve(result);
-    };
-    tx.onerror = () => {
-      db.close();
-      reject(tx.error);
-    };
+    tx.oncomplete = () => resolve(result);
+    tx.onerror = () => reject(tx.error);
+    tx.onabort = () =>
+      reject(tx.error ?? new Error('IndexedDB transaction aborted'));
   });
 }
 
@@ -169,9 +232,17 @@ export function formatTranscriptionAssetBytes(bytes: number): string {
   return `${Math.round((bytes / (1024 * 1024)) * 10) / 10} MB`;
 }
 
-export async function cleanupExpiredTranscriptionAssets() {
+export async function cleanupExpiredTranscriptionAssets(force = false) {
   if (typeof indexedDB === 'undefined') return;
   const now = Date.now();
+  if (
+    !force &&
+    lastCleanupAt > 0 &&
+    now >= lastCleanupAt &&
+    now - lastCleanupAt < CLEANUP_THROTTLE_MS
+  ) {
+    return;
+  }
   for (const asset of await getAllAssets()) {
     if (
       !assetUrls.has(asset.url) ||
@@ -181,6 +252,7 @@ export async function cleanupExpiredTranscriptionAssets() {
       await deleteAsset(asset.url);
     }
   }
+  lastCleanupAt = now;
 }
 
 export async function getTranscriptionAssetStatus(): Promise<TranscriptionAssetStatus> {
@@ -233,8 +305,23 @@ async function assertEnoughStorage(remainingBytes: number) {
   }
 }
 
+function throwIfAborted(signal?: AbortSignal) {
+  if (signal?.aborted) {
+    throw new DOMException(
+      'Transcription asset download aborted',
+      'AbortError',
+    );
+  }
+}
+
+/**
+ * Download every missing asset into IndexedDB. Pass `signal` to stop between
+ * files (and mid-fetch); once aborted no further writes happen, so a caller
+ * that aborts and then deletes the cache ends up with an empty cache.
+ */
 export async function downloadTranscriptionAssets(
   onProgress?: (progress: TranscriptionAssetProgress) => void,
+  signal?: AbortSignal,
 ): Promise<TranscriptionAssetStatus> {
   if (typeof indexedDB === 'undefined') {
     throw new Error('Offline transcription storage is not available here.');
@@ -244,16 +331,19 @@ export async function downloadTranscriptionAssets(
   await assertEnoughStorage(status.totalBytes - status.storedBytes);
 
   for (const asset of TRANSCRIPTION_ASSETS) {
+    throwIfAborted(signal);
     if (await readAsset(asset.url)) continue;
     onProgress?.({
       ...(await getTranscriptionAssetStatus()),
       currentUrl: asset.url,
     });
-    const response = await fetch(asset.url, { cache: 'no-cache' });
+    const response = await fetch(asset.url, { cache: 'no-cache', signal });
     if (!response.ok) {
       throw new Error(`Failed to download ${asset.url}: ${response.status}`);
     }
-    await writeAsset(asset.url, await response.blob());
+    const blob = await response.blob();
+    throwIfAborted(signal);
+    await writeAsset(asset.url, blob);
   }
 
   const finalStatus = await getTranscriptionAssetStatus();
@@ -281,6 +371,9 @@ export function createTranscriptionAssetCache() {
     },
     async put(input: RequestInfo | URL, response: Response): Promise<void> {
       if (typeof indexedDB === 'undefined') return;
+      // The user turned "keep for offline" off: serve the model for this
+      // session only, never re-persist what they asked us to remove.
+      if (!offlineTranscriptionRetentionEnabled()) return;
       const url = normalizeUrl(input);
       if (!url || !assetUrls.has(url) || !response.ok) return;
       await writeAsset(url, await response.clone().blob());

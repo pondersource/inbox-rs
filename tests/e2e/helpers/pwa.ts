@@ -10,7 +10,7 @@
  *   against it at the end of a test, ignoring known-noise lines.
  */
 
-import type { BrowserContext, Page } from '@playwright/test';
+import { type BrowserContext, expect, type Page } from '@playwright/test';
 
 import { ARMADIETTO_ORIGIN, type RsUser } from './armadietto';
 
@@ -133,4 +133,22 @@ export function assertNoConsoleErrors(messages: readonly string[]): void {
   if (realErrors.length > 0) {
     throw new Error(`Unexpected console errors:\n${realErrors.join('\n')}`);
   }
+}
+
+/**
+ * Fill in and submit the remoteStorage form of the storage widget, with the
+ * Account section open. The widget offers several backends, so remoteStorage
+ * is chosen first unless its form is already showing.
+ */
+export async function submitStorageAddress(
+  page: Page,
+  address: string,
+): Promise<void> {
+  const input = page.locator('[name=rs-user-address]');
+  const choose = page.locator('.rs-choose-rs');
+  await expect(input.or(choose).first()).toBeVisible();
+  // The form stays in the page behind the chooser, so the state class decides.
+  if (await page.locator('.rs-state-choose').count()) await choose.click();
+  await input.fill(address);
+  await page.getByRole('button', { name: 'Connect', exact: true }).click();
 }

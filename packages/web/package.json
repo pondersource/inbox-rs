@@ -1,25 +1,27 @@
 {
   "name": "@inbox-rs/web",
-  "version": "2.4.4",
+  "version": "2.8.0",
   "private": true,
   "type": "module",
   "scripts": {
     "dev": "vite",
-    "predev": "npm run build --workspace=@inbox-rs/rs-module && npm run vendor:transcription-assets && node ../../scripts/gen-plugin-metadata.mjs",
-    "prebuild": "npm run vendor:transcription-assets && node ../../scripts/package-plugins.mjs",
+    "predev": "bun run --cwd ../rs-module build && bun run vendor:transcription-assets && node ../../scripts/gen-plugin-metadata.mjs",
+    "prebuild": "bun run vendor:transcription-assets && node ../../scripts/package-plugins.mjs",
     "build": "vite build",
     "check": "svelte-check --tsconfig ./tsconfig.check.json --threshold error",
     "check:precache": "node ../../scripts/check-precache-budget.mjs",
     "preview": "vite preview",
-    "pretest": "npm run vendor:transcription-assets",
+    "pretest": "bun run vendor:transcription-assets && node ../../scripts/gen-plugin-metadata.mjs",
     "vendor:transcription-assets": "node ../../scripts/vendor-transcription-assets.mjs",
     "vendor:transcription-assets:refresh": "FORCE_VENDOR_TRANSCRIPTION_ASSETS=1 node ../../scripts/vendor-transcription-assets.mjs --refresh",
     "test": "vitest run"
   },
   "dependencies": {
-    "@inbox-rs/rs-module": "*",
+    "@inbox-rs/rs-module": "workspace:*",
     "@tiptap/core": "^3.22.1",
     "@tiptap/extension-code-block-lowlight": "^3.22.1",
+    "@tiptap/extension-link": "^3.22.1",
+    "@tiptap/extension-paragraph": "^3.22.1",
     "@tiptap/extension-placeholder": "^3.22.1",
     "@tiptap/pm": "^3.22.1",
     "@tiptap/starter-kit": "^3.22.1",
@@ -46,6 +48,12 @@
     "typescript": "^5.4.0",
     "vite": "^6.0.0",
     "vite-plugin-pwa": "^1.3.0",
-    "vitest": "^4.1.2"
+    "vitest": "^4.1.2",
+    "workbox-cacheable-response": "^7.4.1",
+    "workbox-core": "^7.4.1",
+    "workbox-expiration": "^7.4.1",
+    "workbox-precaching": "^7.4.1",
+    "workbox-routing": "^7.4.1",
+    "workbox-strategies": "^7.4.1"
   }
 }

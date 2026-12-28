@@ -45,6 +45,10 @@ describe.each(variants)('extension manifest — %s', (_label, manifest) => {
     it('declares identity so OAuth via launchWebAuthFlow works', () => {
       expect(manifest.permissions).toContain('identity');
     });
+
+    it('declares notifications so a failed right-click save is reported even when the icon is unpinned', () => {
+      expect(manifest.permissions).toContain('notifications');
+    });
   });
 
   /**
@@ -91,8 +95,24 @@ describe.each(variants)('extension manifest — %s', (_label, manifest) => {
 
 describe('firefox-specific manifest invariants', () => {
   it('declares browser_specific_settings.gecko.id (required by AMO)', () => {
-    expect(firefoxManifest.browser_specific_settings?.gecko?.id).toMatch(
-      /^[\w.+-]+@[\w.-]+$/,
+    expect(firefoxManifest.browser_specific_settings?.gecko?.id).toBe(
+      'inbox-rs@silverbucket.net',
     );
+  });
+
+  it('declares minimum Firefox and Firefox for Android versions', () => {
+    const settings = firefoxManifest.browser_specific_settings;
+    expect(settings?.gecko?.strict_min_version).toBe('140.0');
+    expect(settings?.gecko_android?.strict_min_version).toBe('142.0');
+  });
+
+  it('declares what leaves the browser: the address of a saved page, and text from it', () => {
+    // browsingActivity: Save Page sends the page's address to the preview
+    // relay. websiteContent: the article text, a selection or a tweet's
+    // text is uploaded to the user's own storage.
+    expect(
+      firefoxManifest.browser_specific_settings?.gecko
+        ?.data_collection_permissions?.required,
+    ).toEqual(['browsingActivity', 'websiteContent']);
   });
 });

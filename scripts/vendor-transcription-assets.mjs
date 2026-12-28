@@ -82,13 +82,14 @@ const ORT_WASM_ASSETS = [
 const publicRoot = path.join(repoRoot, 'packages/web/public/ml');
 const modelRoot = path.join(publicRoot, 'models', MODEL_ID);
 const ortRoot = path.join(publicRoot, 'onnxruntime');
-// Resolve from the consumer workspace: npm may keep this dependency nested
-// instead of hoisting it into the repository's node_modules directory.
-const webRequire = createRequire(
-  path.join(repoRoot, 'packages/web/package.json'),
-);
+// Resolved from the web package, which depends on onnxruntime-web, so this
+// holds wherever the package manager places it.
 const ortSourceRoot = path.join(
-  path.dirname(webRequire.resolve('onnxruntime-web/package.json')),
+  path.dirname(
+    createRequire(path.join(repoRoot, 'packages/web/package.json')).resolve(
+      'onnxruntime-web/package.json',
+    ),
+  ),
   'dist',
 );
 const modelBaseUrl = `https://huggingface.co/${MODEL_ID}/resolve/${MODEL_REVISION}`;

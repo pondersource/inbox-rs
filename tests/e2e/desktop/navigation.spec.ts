@@ -14,27 +14,43 @@ test('default route renders inbox empty state', async ({ page, webOrigin }) => {
   await page.waitForLoadState('networkidle');
 
   // Disconnected → empty state, but the header nav must still be present.
-  await expect(page.getByRole('button', { name: 'Inbox' })).toBeVisible();
-  await expect(page.getByRole('button', { name: 'Collections' })).toBeVisible();
-  // The disconnected empty state lives in InboxGrid: the heading is "Inbox
-  // zero" with a "Connect to your remoteStorage" CTA below. The CTA only
-  // renders when not connected, so it's the unambiguous disconnected marker.
   await expect(
-    page.getByRole('button', { name: 'Connect to your remoteStorage' }),
+    page.getByRole('button', { name: 'Inbox', exact: true }),
+  ).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Collections' })).toBeVisible();
+  // The disconnected empty state lives in InboxGrid: a first-run
+  // explanation with a "Connect storage" CTA. The CTA only renders when
+  // not connected, so it's the unambiguous disconnected marker.
+  await expect(
+    page.getByRole('main').getByRole('button', { name: 'Connect storage' }),
   ).toBeVisible();
   assertNoConsoleErrors(log);
 });
 
-test('plugins page loads when disconnected', async ({ page, webOrigin }) => {
-  // The Plugins / Downloads page is the one route that should work
-  // *without* a connection — it's how users get the extension.
+test('add-ons page loads when disconnected', async ({ page, webOrigin }) => {
+  // The Add-ons page is the one route that should work *without* a
+  // connection — it's how users get the extension.
+  await page.goto(`${webOrigin}/#/add-ons`);
+  await page.waitForLoadState('networkidle');
+
+  // The footer Add-ons link, when active, mirrors the route — confirm
+  // it's marked active so we know route parsing landed on the page.
+  const addOns = page.locator('.footer-link', { hasText: 'Add-ons' });
+  await expect(addOns).toHaveClass(/active/);
+  await expect(addOns).toHaveAttribute('href', '#/add-ons');
+});
+
+test('legacy #/plugins links still land on the Add-ons page', async ({
+  page,
+  webOrigin,
+}) => {
   await page.goto(`${webOrigin}/#/plugins`);
   await page.waitForLoadState('networkidle');
 
-  // The footer Downloads link, when active, mirrors the route — confirm
-  // it's marked active so we know route parsing landed on plugins.
-  const downloads = page.locator('.footer-link', { hasText: 'Downloads' });
-  await expect(downloads).toHaveClass(/active/);
+  await expect(
+    page.locator('.footer-link', { hasText: 'Add-ons' }),
+  ).toHaveClass(/active/);
+  await expect(page.locator('.plugins-page')).toBeVisible();
 });
 
 test('plugins page spans the full width in the sidebar layout', async ({
@@ -47,7 +63,7 @@ test('plugins page spans the full width in the sidebar layout', async ({
   await page.addInitScript(() =>
     localStorage.setItem('inbox-rs:layout', 'sidebar'),
   );
-  await page.goto(`${webOrigin}/#/plugins`);
+  await page.goto(`${webOrigin}/#/add-ons`);
   await page.waitForLoadState('networkidle');
 
   const viewport = page.viewportSize();
@@ -82,9 +98,9 @@ test('nav buttons swap routes when connected', async ({
   // Wait for the connected UI to be present — the nav exists in both
   // states but the disconnected CTA is gone only after RS attaches.
   await expect(
-    connectedPage.getByRole('button', {
-      name: 'Connect to your remoteStorage',
-    }),
+    connectedPage
+      .getByRole('main')
+      .getByRole('button', { name: 'Connect storage' }),
   ).toHaveCount(0);
 
   // Each (label, hash-suffix) pair: hash-suffix is what `parseHash`
@@ -120,6 +136,9 @@ test('unknown hash falls back to inbox', async ({
   await connectedPage.goto(`${webOrigin}/#/this-route-does-not-exist`);
   await connectedPage.waitForLoadState('networkidle');
 
-  const inboxBtn = connectedPage.getByRole('button', { name: 'Inbox' });
+  const inboxBtn = connectedPage.getByRole('button', {
+    name: 'Inbox',
+    exact: true,
+  });
   await expect(inboxBtn).toHaveAttribute('aria-current', 'page');
 });
