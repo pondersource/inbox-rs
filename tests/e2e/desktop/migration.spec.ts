@@ -114,9 +114,13 @@ test('Migrate writes only docs whose content actually changes', async ({
   // stale note is still at v1 in storage but filtered out by the
   // dry-run helper. `count(0)` is the cleanest "alert gone" assertion.
   await expect(alert).toHaveCount(0, { timeout: 15_000 });
-  // Drain any in-flight requests before counting — the click resolves
-  // before remoteStorage.js batches the PUT in some sync timings.
-  await page.waitForLoadState('networkidle');
+  // The alert can disappear just before remoteStorage.js sends the PUT, so
+  // wait for it. A PUT for the other doc would go out in the same batch;
+  // the extra second gives a wrong one time to show up.
+  await expect
+    .poll(() => itemPuts.length, { timeout: 15_000 })
+    .toBeGreaterThan(0);
+  await page.waitForTimeout(1000);
 
   // The crux of the regression test: exactly one PUT, for the voice-memo
   // path. Pre-rs-migrate@1.0.2 this was 2.
