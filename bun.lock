@@ -6,7 +6,7 @@
       "name": "inbox-rs",
       "dependencies": {
         "@pondersource/rs-apps": "file:vendor/pondersource-rs-apps-1.0.0.tgz",
-        "remotestoragejs": "file:vendor/remotestoragejs-2.0.0-beta.10-pondersource.14.tgz",
+        "remotestoragejs": "file:vendor/remotestoragejs-2.0.0-beta.10-pondersource.15.tgz",
       },
       "devDependencies": {
         "@biomejs/biome": "2.4.13",
@@ -76,7 +76,7 @@
         "onnxruntime-web": "1.14.0",
         "remotestorage-module-shares": "^2.1.4",
         "remotestorage-widget": "file:../../vendor/remotestorage-widget-1.8.2-pondersource.6-atomic.1.tgz",
-        "remotestoragejs": "file:../../vendor/remotestoragejs-2.0.0-beta.10-pondersource.14.tgz",
+        "remotestoragejs": "file:../../vendor/remotestoragejs-2.0.0-beta.10-pondersource.15.tgz",
         "svelte-dnd-action": "^0.9.69",
         "tiptap-markdown": "^0.9.0",
       },
@@ -1543,7 +1543,7 @@
 
     "remotestorage-widget": ["remotestorage-widget@../../vendor/remotestorage-widget-1.8.2-pondersource.6-atomic.1.tgz", {}, "sha512-jXjn3htKpBx+ZBZUBvo9J5xEafgWtaopZ/KU65C9KZ1NLDXKp631pTOm3D68oqg5ce1B19E1wCBIWDM59MP+yw=="],
 
-    "remotestoragejs": ["remotestoragejs@vendor/remotestoragejs-2.0.0-beta.10-pondersource.14.tgz", { "dependencies": { "@azure/msal-browser": "4.29.0", "@ng-org/orm": "0.1.2-alpha.25", "@ng-org/shex-orm": "0.1.2-alpha.12", "@ng-org/web": "0.1.2-alpha.17", "esm": "^3.2.25", "oauth4webapi": "3.8.9", "tv4": "^1.3.0", "webfinger.js": "^3.0.6", "xhr2": "^0.2.1" }, "peerDependencies": { "@inrupt/solid-client": "^4.0.0", "@inrupt/solid-client-authn-browser": "^5.0.2" }, "optionalPeers": ["@inrupt/solid-client", "@inrupt/solid-client-authn-browser"] }, "sha512-0tt4nkjEr597u5tFcNgeEBRIU7F9+lZfkKx+45U7Qfap1dW8OKJNYPt8fe/VJwbB0iGZ5nI3Hixs0MlSnDo+tw=="],
+    "remotestoragejs": ["remotestoragejs@vendor/remotestoragejs-2.0.0-beta.10-pondersource.15.tgz", { "dependencies": { "@azure/msal-browser": "4.29.0", "@ng-org/orm": "0.1.2-alpha.25", "@ng-org/shex-orm": "0.1.2-alpha.12", "@ng-org/web": "0.1.2-alpha.17", "esm": "^3.2.25", "oauth4webapi": "3.8.9", "tv4": "^1.3.0", "webfinger.js": "^3.0.6", "xhr2": "^0.2.1" }, "peerDependencies": { "@inrupt/solid-client": "^4.0.0", "@inrupt/solid-client-authn-browser": "^5.0.2" }, "optionalPeers": ["@inrupt/solid-client", "@inrupt/solid-client-authn-browser"] }, "sha512-VJ7KC0+VSEoZa5TKXu7S2VirnZAfoo7NpuY2BpVr6oYZiy6Bw3ctFj7fRRo/dfeCSOVIOGOPWfkgaBzxWqiP0Q=="],
 
     "require-directory": ["require-directory@2.1.1", "", {}, "sha512-fGxEI7+wsG9xrvdjsrlmL22OMTTiHRwAMroiEeMgq8gzoLC/PQr7RsRDSTLUg/bZAZtF+TVIkHc6/4RIKrui+Q=="],
 
@@ -1899,7 +1899,7 @@
 
     "@inbox-rs/web/@types/node": ["@types/node@26.1.0", "", { "dependencies": { "undici-types": "~8.3.0" } }, "sha512-O0A1G3xPGy4w7AgQdAQYUlQ+BKk2Oovw8eRpofyp5KdBZULnbe+WqaOVNrm705SHphCiG4XHsACrSmPu1f+Kgw=="],
 
-    "@inbox-rs/web/remotestoragejs": ["remotestoragejs@../../vendor/remotestoragejs-2.0.0-beta.10-pondersource.14.tgz", { "dependencies": { "@azure/msal-browser": "4.29.0", "@ng-org/orm": "0.1.2-alpha.25", "@ng-org/shex-orm": "0.1.2-alpha.12", "@ng-org/web": "0.1.2-alpha.17", "esm": "^3.2.25", "oauth4webapi": "3.8.9", "tv4": "^1.3.0", "webfinger.js": "^3.0.6", "xhr2": "^0.2.1" }, "peerDependencies": { "@inrupt/solid-client": "^4.0.0", "@inrupt/solid-client-authn-browser": "^5.0.2" }, "optionalPeers": ["@inrupt/solid-client", "@inrupt/solid-client-authn-browser"] }, "sha512-0tt4nkjEr597u5tFcNgeEBRIU7F9+lZfkKx+45U7Qfap1dW8OKJNYPt8fe/VJwbB0iGZ5nI3Hixs0MlSnDo+tw=="],
+    "@inbox-rs/web/remotestoragejs": ["remotestoragejs@../../vendor/remotestoragejs-2.0.0-beta.10-pondersource.15.tgz", { "dependencies": { "@azure/msal-browser": "4.29.0", "@ng-org/orm": "0.1.2-alpha.25", "@ng-org/shex-orm": "0.1.2-alpha.12", "@ng-org/web": "0.1.2-alpha.17", "esm": "^3.2.25", "oauth4webapi": "3.8.9", "tv4": "^1.3.0", "webfinger.js": "^3.0.6", "xhr2": "^0.2.1" }, "peerDependencies": { "@inrupt/solid-client": "^4.0.0", "@inrupt/solid-client-authn-browser": "^5.0.2" }, "optionalPeers": ["@inrupt/solid-client", "@inrupt/solid-client-authn-browser"] }, "sha512-VJ7KC0+VSEoZa5TKXu7S2VirnZAfoo7NpuY2BpVr6oYZiy6Bw3ctFj7fRRo/dfeCSOVIOGOPWfkgaBzxWqiP0Q=="],
 
     "@pnpm/network.ca-file/graceful-fs": ["graceful-fs@4.2.10", "", {}, "sha512-9ByhssR2fPVsNZj478qUUbKfmL0+t5BDVyjShtyZZLiK7ZDAArFFfopyOTj0M05wE2tJPisA4iTnnXl2YoPvOA=="],
 
