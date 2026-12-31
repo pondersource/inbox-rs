@@ -10,13 +10,13 @@
       "bundleSha256": "433fd697a8339d3407259fc0261d57a280f52af2eaf79f38338a8a0b1d961479"
     },
     "widget": {
-      "archive": "remotestorage-widget-1.8.2-pondersource.6-atomic.1.tgz",
-      "version": "1.8.2-pondersource.6-atomic.1",
-      "archiveSha256": "b2ce6dcd8c7a6df99ea455c4a58a084df7de228d4900085f67188b4dc1ae7289",
-      "sourceCommit": "e3df8921fb560a9855b9f72fc51ece9eede51825",
-      "sourceSha256": "c0d9503c710cd12dd77817f513ffb40bfb1a11e71592f3713a21677883cde16d",
+      "archive": "remotestorage-widget-1.8.2-pondersource.7.tgz",
+      "version": "1.8.2-pondersource.7",
+      "archiveSha256": "6ad8639b37b191d5130a0d1e53e7fd73097f3f3209da5f3c125fb6d9907581ad",
+      "sourceCommit": "ad040f3f52828a1a21b15dbb13e5926d21481f6a",
+      "sourceSha256": "01b16d815e4477f1e8b6f0b587c9268abd103150e43fd5988a532058980c7b27",
       "bundle": "build/widget.js",
-      "bundleSha256": "061ccdc256c6a4a0b8ebbcd3d6269cc68a0dcccab1b86ff410689997cd05c3bb",
+      "bundleSha256": "19593f1a278acf1af3959281b2840a34cbae4cabb2350ceeac79c81097336644",
       "bundleBytes": 125194
     }
   }
